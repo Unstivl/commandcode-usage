@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "mcpServers": {
+    "codex-usage": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["./codex-usage-server.mjs"],
+      "env": {},
+      "description": "Reads ChatGPT/Codex plan rate limits through MCode's OpenAI Codex OAuth login (fallback: local Codex CLI) and serves them to the plugin panel over loopback.",
+      "timeout": 30000
+    }
+  }
+}

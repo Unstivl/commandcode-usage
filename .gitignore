@@ -1,0 +1,5 @@
+node_modules/
+.minimax-plugin/types/
+*.log
+.DS_Store
+Thumbs.db

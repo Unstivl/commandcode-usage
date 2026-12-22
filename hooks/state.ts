@@ -1,0 +1,29 @@
+import { defineState } from '@minimax/mcode-plugin-extension';
+
+export const state = defineState({
+  // idle | loading | ready | error | needs-key
+  status: { default: 'idle' },
+  // JSON string of the last UsageSnapshot; kept as a string so it fits the Json state value.
+  data: { default: '' },
+  fetchedAt: { default: 0 },
+  error: { default: '' },
+  hasKey: { default: false },
+  showBand: { default: false },
+  keyDraft: { default: '' },
+  showKey: { default: false },
+  // idle | loading | ready | error
+  codexStatus: { default: 'idle' },
+  // JSON string of the last CodexSnapshot, served by the bundled codex-usage helper.
+  codexData: { default: '' },
+  codexFetchedAt: { default: 0 },
+  codexError: { default: '' },
+  // Loopback port of the bundled helper's HTTP bridge (0 = not discovered yet).
+  codexPort: { default: 0 },
+});
+
+// Gives `ctx.state` literal keys and value types in the editor.
+declare module '@minimax/mcode-plugin-extension' {
+  interface ExtensionStateRegistry {
+    readonly spec: typeof state.spec;
+  }
+}
