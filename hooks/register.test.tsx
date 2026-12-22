@@ -286,6 +286,37 @@ test('codex failure shows a retry hint without hiding Command Code data', async 
   expect(find(site, { text: /Codex（ChatGPT）/ })).toBeDefined();
 });
 
+
+test('retry Codex only refreshes Codex and never touches Command Code', async () => {
+  let codexCalls = 0;
+  let codexDown = true;
+  const { handler, urls } = httpFor();
+  const flaky = async (request: { url: string; headers: Readonly<Record<string, string>> }) => {
+    if (request.url.startsWith('http://127.0.0.1:')) {
+      codexCalls += 1;
+      if (codexDown) {
+        return {
+          text: JSON.stringify({ app: 'commandcode-usage-codex', ok: false, error: 'Codex 读取失败：暂不可用' }),
+        };
+      }
+    }
+    return handler(request);
+  };
+  const site = await mount({ register, site: 'pane', id: 'commandcode-usage', http: flaky });
+  await press(site, { type: 'Input' }, 'cc_test_key');
+  expect(site.state().status).toBe('ready');
+  expect(site.state().codexStatus).toBe('error');
+  expect(urls.length).toBe(4);
+  const callsBefore = codexCalls;
+  codexDown = false;
+  await press(site, { label: '重试 Codex' });
+  expect(site.state().codexStatus).toBe('ready');
+  expect(site.state().codexError).toBe('');
+  expect(codexCalls > callsBefore).toBe(true);
+  expect(urls.length).toBe(4);
+  expect(site.state().status).toBe('ready');
+});
+
 test('dual ring encodes used quota and elapsed time as inner and outer arcs', () => {
   const svg = dualRingSvg(25, 50, '#22c55e', '#5686fe');
   expect(svg).toContain('stroke="#22c55e"');

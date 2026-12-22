@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "commandcode-usage",
   "displayName": "Codex · Command Code 额度",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "在会话侧栏查看 Codex（ChatGPT）与 Command Code 套餐的额度剩余、重置时间、余额和计费周期用量，用同心双环展示额度窗口：内环中心显示已用百分比，环旁蓝点标注重置已过比例；消息框上方的紧凑徽标可按需开启。",
   "author": "Unstivl",
   "icon": "icon.png",

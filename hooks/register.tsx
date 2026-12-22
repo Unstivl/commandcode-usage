@@ -174,7 +174,7 @@ function windowBlock(spec: QuotaBlockSpec): RenderTree {
 
 export const register: Register = (on) => {
   on('session.start', async (ctx) => {
-    const refresh = async (): Promise<void> => {
+    const refreshCommandCode = async (): Promise<void> => {
       if (ctx.state.get('status') !== 'loading') {
         const stored = await ctx.store.get('apiKey');
         const key = typeof stored === 'string' ? stored.trim() : '';
@@ -229,6 +229,8 @@ export const register: Register = (on) => {
           }
         }
       }
+    };
+    const refreshCodex = async (): Promise<void> => {
       if (ctx.state.get('codexStatus') !== 'loading') {
         await ctx.state.set('codexStatus', 'loading');
         await ctx.state.set('codexError', '');
@@ -264,7 +266,7 @@ export const register: Register = (on) => {
             }
           }
           if (envelope === null) {
-            throw new Error('Codex 桥接服务未响应（请确认插件已启用，且捆绑的本地助手已启动）');
+            throw new Error('Codex 额度助手尚未启动：在 MCode 里发送任意一条消息或重启 MCode 后会自动拉起，随后点「重试 Codex」。');
           }
           if (!envelope.ok || envelope.snapshot === undefined) {
             throw new Error(envelope.error || 'Codex 读取失败');
@@ -284,6 +286,12 @@ export const register: Register = (on) => {
         }
       }
     };
+    const refresh = async (): Promise<void> => {
+      await refreshCommandCode();
+      await refreshCodex();
+    };
+    if (ctx.state.get('status') === 'loading') await ctx.state.set('status', 'idle');
+    if (ctx.state.get('codexStatus') === 'loading') await ctx.state.set('codexStatus', 'idle');
 
     const storedKey = await ctx.store.get('apiKey');
     const key = typeof storedKey === 'string' ? storedKey.trim() : '';
@@ -318,7 +326,7 @@ export const register: Register = (on) => {
     if (ctx.state.get('codexStatus') === 'error') {
       ctx.clock.after(4000, async () => {
         if (ctx.state.get('codexStatus') !== 'error') return;
-        await refresh();
+        await refreshCodex();
         ctx.ui.invalidate();
       });
     }
@@ -334,6 +342,11 @@ export const register: Register = (on) => {
     ctx.clock.every(60_000, () => ctx.ui.invalidate());
     ctx.clock.every(REFRESH_MS, async () => {
       await refresh();
+      ctx.ui.invalidate();
+    });
+    ctx.clock.every(30_000, async () => {
+      if (ctx.state.get('codexStatus') !== 'error') return;
+      await refreshCodex();
       ctx.ui.invalidate();
     });
   });
@@ -391,7 +404,7 @@ export const register: Register = (on) => {
   });
 
   on('ui.render', { site: 'pane', id: 'commandcode-usage' }, async (ctx, e, next) => {
-    const refresh = async (): Promise<void> => {
+    const refreshCommandCode = async (): Promise<void> => {
       if (ctx.state.get('status') !== 'loading') {
         const stored = await ctx.store.get('apiKey');
         const key = typeof stored === 'string' ? stored.trim() : '';
@@ -446,6 +459,8 @@ export const register: Register = (on) => {
           }
         }
       }
+    };
+    const refreshCodex = async (): Promise<void> => {
       if (ctx.state.get('codexStatus') !== 'loading') {
         await ctx.state.set('codexStatus', 'loading');
         await ctx.state.set('codexError', '');
@@ -481,7 +496,7 @@ export const register: Register = (on) => {
             }
           }
           if (envelope === null) {
-            throw new Error('Codex 桥接服务未响应（请确认插件已启用，且捆绑的本地助手已启动）');
+            throw new Error('Codex 额度助手尚未启动：在 MCode 里发送任意一条消息或重启 MCode 后会自动拉起，随后点「重试 Codex」。');
           }
           if (!envelope.ok || envelope.snapshot === undefined) {
             throw new Error(envelope.error || 'Codex 读取失败');
@@ -500,6 +515,10 @@ export const register: Register = (on) => {
           await ctx.state.set('codexStatus', 'error');
         }
       }
+    };
+    const refresh = async (): Promise<void> => {
+      await refreshCommandCode();
+      await refreshCodex();
     };
 
     const saveKey = async (typed?: string): Promise<void> => {
@@ -632,7 +651,7 @@ export const register: Register = (on) => {
           Text({ key: 'codex-error', size: 'sm', tone: 'secondary', children: codexError || '未知错误' }),
         );
         codexBody.push(
-          Button({ key: 'codex-retry', label: '重试 Codex', icon: 'refresh', variant: 'plain', onPress: refresh }),
+          Button({ key: 'codex-retry', label: '重试 Codex', icon: 'refresh', variant: 'plain', onPress: refreshCodex }),
         );
       }
     } else if (codexStatus === 'loading') {
@@ -641,7 +660,7 @@ export const register: Register = (on) => {
       codexBody.push(
         Text({ key: 'codex-error', size: 'sm', tone: 'secondary', children: codexError || '未知错误' }),
       );
-      codexBody.push(Button({ key: 'codex-retry', label: '重试 Codex', icon: 'refresh', onPress: refresh }));
+      codexBody.push(Button({ key: 'codex-retry', label: '重试 Codex', icon: 'refresh', onPress: refreshCodex }));
     } else {
       codexBody.push(
         Text({ key: 'codex-idle', size: 'sm', tone: 'secondary', children: '尚未读取 Codex 额度。' }),
@@ -968,7 +987,7 @@ export const register: Register = (on) => {
               children: [Tag({ key: 'error-tag', label: '读取失败', tone: 'danger' })],
             }),
             Text({ key: 'error-text', size: 'sm', tone: 'secondary', children: error || '未知错误' }),
-            Button({ key: 'pane-retry', label: '重试', icon: 'refresh', onPress: refresh }),
+            Button({ key: 'pane-retry', label: '重试', icon: 'refresh', onPress: refreshCommandCode }),
           ],
         }),
       );

@@ -1,8 +1,10 @@
 // Bundled local helper for the commandcode-usage extension.
 // Reads ChatGPT/Codex plan limits through MCode's OpenAI Codex OAuth login
 // (codex-auth.json -> chatgpt.com/backend-api/wham/usage), falling back to the
-// local Codex CLI app-server (account/rateLimits/read). Serves the result to
-// the extension over a loopback HTTP bridge and exposes one MCP tool.
+// local Codex CLI app-server (account/rateLimits/read). Exposes one MCP tool and
+// serves the result to the extension over a loopback HTTP bridge. The bridge runs
+// as a detached daemon so it keeps listening after MCode closes its MCP connection;
+// the daemon exits by itself after 20 minutes without requests.
 // No dependencies; no token leaves this machine except to chatgpt.com.
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
@@ -10,9 +12,12 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const APP_ID = 'commandcode-usage-codex';
 const PORTS = [17893, 17894, 17895, 17896, 17897, 17898, 17899, 17900];
+const DAEMON_FLAG = '--bridge-daemon';
+const IDLE_MS = 20 * 60 * 1000;
 const TOOL = {
   name: 'read_usage',
   description:
@@ -278,7 +283,7 @@ function readViaAppServer() {
       jsonrpc: '2.0',
       id: 1,
       method: 'initialize',
-      params: { clientInfo: { name: 'commandcode-usage', version: '0.2.0' }, capabilities: { experimentalApi: false } },
+      params: { clientInfo: { name: 'commandcode-usage', version: '0.2.5' }, capabilities: { experimentalApi: false } },
     });
   });
 }
@@ -314,8 +319,11 @@ async function readEnvelope() {
   return p;
 }
 
+let lastActivity = Date.now();
+
 function startBridge() {
   const server = createServer(async (req, res) => {
+    lastActivity = Date.now();
     const path = (req.url || '').split('?')[0];
     res.setHeader('content-type', 'application/json; charset=utf-8');
     res.setHeader('cache-control', 'no-store');
@@ -360,7 +368,7 @@ function answer(method, params) {
     return {
       protocolVersion: params?.protocolVersion ?? '2025-06-18',
       capabilities: { tools: {} },
-      serverInfo: { name: 'commandcode-usage', version: '0.2.0' },
+      serverInfo: { name: 'commandcode-usage', version: '0.2.5' },
     };
   }
   if (method === 'ping') return {};
@@ -377,33 +385,71 @@ function answer(method, params) {
   return undefined;
 }
 
-startBridge();
-
-createInterface({ input: process.stdin }).on('line', (line) => {
-  if (!line.trim()) return;
-  let parsed;
-  try {
-    parsed = JSON.parse(line);
-  } catch {
-    return;
+async function bridgeAlive() {
+  for (const port of PORTS) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(800) });
+      if (!res.ok) continue;
+      const json = await res.json().catch(() => null);
+      if (json && json.app === APP_ID && json.ok === true) return true;
+    } catch {
+      // No bridge on this port; try the next one.
+    }
   }
-  const { id, method, params } = parsed;
-  if (id === undefined) return;
-  Promise.resolve()
-    .then(() => answer(method, params))
-    .then((result) => {
-      const reply =
-        result === undefined
-          ? { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown method ${method}` } }
-          : { jsonrpc: '2.0', id, result };
-      process.stdout.write(JSON.stringify(reply) + '\n');
-    })
-    .catch((error) => {
-      process.stdout.write(
-        JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32603, message: String(error?.message || error) } }) + '\n',
-      );
-    });
-});
+  return false;
+}
 
-process.on('SIGTERM', () => process.exit(0));
-process.on('SIGINT', () => process.exit(0));
+async function ensureBridgeDaemon() {
+  if (await bridgeAlive()) return;
+  try {
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), DAEMON_FLAG], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.unref();
+  } catch {
+    // The MCP tool still works in-process even if the daemon cannot be started.
+  }
+}
+
+if (process.argv.includes(DAEMON_FLAG)) {
+  // Detached bridge daemon: survives the parent MCP connection closing and
+  // exits on its own after IDLE_MS without requests.
+  if (await bridgeAlive()) {
+    process.exit(0);
+  }
+  startBridge();
+  setInterval(() => {
+    if (Date.now() - lastActivity > IDLE_MS) process.exit(0);
+  }, 60_000);
+} else {
+  await ensureBridgeDaemon();
+  createInterface({ input: process.stdin }).on('line', (line) => {
+    if (!line.trim()) return;
+    let parsed;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const { id, method, params } = parsed;
+    if (id === undefined) return;
+    Promise.resolve()
+      .then(() => answer(method, params))
+      .then((result) => {
+        const reply =
+          result === undefined
+            ? { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown method ${method}` } }
+            : { jsonrpc: '2.0', id, result };
+        process.stdout.write(JSON.stringify(reply) + '\n');
+      })
+      .catch((error) => {
+        process.stdout.write(
+          JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32603, message: String(error?.message || error) } }) + '\n',
+        );
+      });
+  });
+  process.on('SIGTERM', () => process.exit(0));
+  process.on('SIGINT', () => process.exit(0));
+}
