@@ -5,6 +5,14 @@ import { FIVE_HOUR_MS, WEEK_MS, isoWindowMs, percentText, remainingPercent, time
 import { dualRingSvg } from './graphics';
 import { register } from './register';
 import { analyze, planInfo } from './usage';
+import {
+  analyzeOpenDesign,
+  odSummaryLine,
+  parseOdDeviceStart,
+  parseOdDeviceToken,
+  parseOpenDesignSnapshot,
+  planDisplayName,
+} from './opendesign';
 
 const NOW = Date.parse('2026-12-21T12:30:00.000Z');
 const CODEX_FETCHED_AT = 1700000000000;
@@ -51,16 +59,139 @@ const codexSnapshotBody = {
   resetCredits: 2,
   warnings: [],
 };
+const OD_WORKSPACE = 'ws_demo_001';
+const odWalletBody = {
+  balanceUsd: '12.30',
+  expiresAt: '2099-01-01T00:00:00.000Z',
+  updatedAt: '2026-12-21T12:00:00.000Z',
+  billingScopeVersion: 2,
+  workspaceId: OD_WORKSPACE,
+  workspaceMemberId: 'wm_demo_001',
+};
+const odPreflightBody = {
+  schemaVersion: 1,
+  workspaceId: OD_WORKSPACE,
+  workspaceMemberId: 'wm_demo_001',
+  modelId: null,
+  generatedAt: '2026-12-21T12:30:00.000Z',
+  balanceUsd: '12.30',
+  codingPlan: {
+    workspaceId: OD_WORKSPACE,
+    generatedAt: '2026-12-21T12:30:00.000Z',
+    eligible: true,
+    tier: 'go',
+    windows: [
+      {
+        policyId: 'five',
+        durationSeconds: 18000,
+        resetMode: 'rolling',
+        usedCredits: '4.5',
+        limitCredits: '18',
+        remainingCredits: '13.5',
+        windowStart: '2026-12-21T10:00:00.000Z',
+        resetsAt: '2026-12-21T15:00:00.000Z',
+      },
+      {
+        policyId: 'week',
+        durationSeconds: 604800,
+        resetMode: 'rolling',
+        usedCredits: '20',
+        limitCredits: '55',
+        remainingCredits: '35',
+        windowStart: '2026-12-17T12:30:00.000Z',
+        resetsAt: '2026-12-24T12:30:00.000Z',
+      },
+    ],
+  },
+  modelCovered: null,
+  funding: 'coding_plan',
+  fundingCheck: 'ok',
+};
+const odDeviceStartBody = {
+  deviceId: 'dev_demo_001',
+  userCode: 'DEMO42',
+  status: 'pending',
+  cliVersion: '0.3.0',
+  host: 'MCode',
+  profile: 'prod',
+  expiresAt: '2099-01-01T00:00:00.000Z',
+  deviceSecret: 'device_secret_demo',
+  activationUrl: 'https://open-design.ai/cloud/cli/activate?deviceId=dev_demo_001&userCode=DEMO42',
+  pollIntervalSeconds: 2,
+};
+const odApprovedBody = {
+  deviceId: 'dev_demo_001',
+  userCode: 'DEMO42',
+  status: 'approved',
+  cliVersion: '0.3.0',
+  host: 'MCode',
+  profile: 'prod',
+  expiresAt: '2099-01-01T00:00:00.000Z',
+  controlKeyId: 'ck_demo',
+  controlKey: 'ctrl_demo_secret',
+  runtimeKey: 'rt_demo_secret',
+  user: {
+    id: 'usr_demo',
+    authUserId: 'auth_demo',
+    email: 'designer@example.com',
+    name: 'Demo Designer',
+    image: '',
+    status: 'active',
+    plan: 'go',
+  },
+};
+const odPendingBody = {
+  ...odApprovedBody,
+  status: 'pending',
+  controlKey: null,
+  controlKeyId: null,
+  runtimeKey: null,
+  user: null,
+};
 
 function ok(status: number, body: unknown) {
   return { status, ok: status >= 200 && status < 300, text: JSON.stringify(body) };
 }
 
-function httpFor(options: { status?: number; codex?: 'ok' | 'error' | 'down' } = {}) {
+function httpFor(options: { status?: number; codex?: 'ok' | 'error' | 'down'; od?: 'approve' | 'pending' | 'expired' } = {}) {
   const urls: string[] = [];
   const auth: string[] = [];
   const codexUrls: string[] = [];
-  const handler = async (request: { url: string; headers: Readonly<Record<string, string>> }) => {
+  const odUrls: string[] = [];
+  const odAuth: string[] = [];
+  const handler = async (request: {
+    url: string;
+    method?: string;
+    headers: Readonly<Record<string, string>>;
+    body?: string;
+  }) => {
+    if (request.url.startsWith('https://amr-api.open-design.ai/')) {
+      odUrls.push(request.url);
+      const odHeader = request.headers.authorization ?? request.headers.Authorization ?? '';
+      odAuth.push(odHeader);
+      if (request.url.endsWith('/api/v1/cli/device-authorizations')) {
+        return { status: 201, headers: { 'content-type': 'application/json' }, text: JSON.stringify(odDeviceStartBody) };
+      }
+      if (request.url.includes('/cli/device-authorizations/') && request.url.endsWith('/token')) {
+        const mode = options.od ?? 'approve';
+        const body = mode === 'pending' ? odPendingBody : mode === 'expired' ? { ...odPendingBody, status: 'expired' } : odApprovedBody;
+        return { status: 200, headers: { 'content-type': 'application/json' }, text: JSON.stringify(body) };
+      }
+      if (request.url.endsWith('/v1/wallet/balance')) {
+        return { status: 200, headers: { 'content-type': 'application/json' }, text: JSON.stringify(odWalletBody) };
+      }
+      if (request.url.includes('/billing/preflight')) {
+        return { status: 200, headers: { 'content-type': 'application/json' }, text: JSON.stringify(odPreflightBody) };
+      }
+      if (request.url.includes('/billing/coding-plan-usage')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          text: JSON.stringify({ ...odPreflightBody.codingPlan, workspaceId: OD_WORKSPACE }),
+        };
+      }
+      return { status: 404, text: '{}' };
+    }
     if (request.url.startsWith('http://127.0.0.1:')) {
       codexUrls.push(request.url);
       const mode = options.codex ?? 'ok';
@@ -89,7 +220,7 @@ function httpFor(options: { status?: number; codex?: 'ok' | 'error' | 'down' } =
     if (request.url.includes('/alpha/whoami')) return { text: JSON.stringify(whoamiBody) };
     return { status: 404, text: '{}' };
   };
-  return { handler, urls, auth, codexUrls };
+  return { handler, urls, auth, codexUrls, odUrls, odAuth };
 }
 
 test('analyze normalises the four Command Code responses', () => {
@@ -190,7 +321,7 @@ test('pane guides key setup and shows Codex above Command Code after saving a ke
   expect(urls.some((url) => url.endsWith('/alpha/billing/credits'))).toBe(true);
   expect(urls.some((url) => url.includes('/alpha/usage/summary?since=1969-12-08T00%3A00%3A00.000Z'))).toBe(true);
   expect(auth.every((value) => value === 'Bearer cc_test_key')).toBe(true);
-  expect(find(site, { text: /Codex · Command Code 额度/ })).toBeDefined();
+  expect(find(site, { text: /Codex · OpenDesign · Command Code 额度/ })).toBeDefined();
   expect(find(site, { label: 'Plus' })).toBeDefined();
   expect(find(site, { label: 'MCode OAuth' })).toBeDefined();
   expect(find(site, { text: /账号 codex@example.com/ })).toBeDefined();
@@ -425,4 +556,133 @@ test('compact badge shows the busiest window across both services and /ccusage r
   expect(text).toContain('月 剩余 64.8%');
   const opened = band.effects.find((effect) => effect.type === 'ui.open');
   expect(opened).toBeDefined();
+});
+test('analyzeOpenDesign normalises preflight windows, wallet balance and device auth payloads', () => {
+  const result = analyzeOpenDesign(
+    { wallet: ok(200, odWalletBody), plan: ok(200, odPreflightBody) },
+    NOW,
+    'designer@example.com',
+  );
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  const snapshot = result.snapshot;
+  expect(snapshot.tier).toBe('go');
+  expect(snapshot.planName).toBe('Go');
+  expect(snapshot.workspaceId).toBe(OD_WORKSPACE);
+  expect(snapshot.balanceUsd).toBe(12.3);
+  expect(snapshot.account).toBe('designer@example.com');
+  expect(snapshot.windows.length).toBe(2);
+  expect(snapshot.windows[0].label).toBe('5 小时窗口');
+  expect(snapshot.windows[0].used).toBe(4.5);
+  expect(snapshot.windows[0].cap).toBe(18);
+  expect(Math.round(snapshot.windows[0].percent * 10) / 10).toBe(25);
+  expect(snapshot.windows[1].label).toBe('每周窗口');
+  expect(Math.round(snapshot.windows[1].percent * 10) / 10).toBe(36.4);
+  expect(odSummaryLine(snapshot)).toBe('OpenDesign · Go：5h 剩余 75% · 周 剩余 63.6%');
+  expect(planDisplayName('go_plus')).toBe('Go Plus');
+  const parsed = parseOpenDesignSnapshot(JSON.stringify(snapshot));
+  expect(parsed).not.toBe(null);
+  if (parsed !== null) expect(parsed.windows.length).toBe(2);
+
+  const denied = analyzeOpenDesign(
+    { wallet: ok(401, { error: 'unauthenticated' }), plan: ok(200, odPreflightBody) },
+    NOW,
+  );
+  expect(denied.ok).toBe(false);
+  if (!denied.ok) expect(denied.auth).toBe(true);
+
+  const planFailed = analyzeOpenDesign(
+    { wallet: ok(200, odWalletBody), plan: { status: 500, ok: false, text: 'boom' } },
+    NOW,
+  );
+  expect(planFailed.ok).toBe(false);
+  if (!planFailed.ok) expect(planFailed.auth).toBe(false);
+
+  const topLevel = analyzeOpenDesign(
+    { wallet: ok(200, odWalletBody), plan: ok(200, { ...odPreflightBody.codingPlan, workspaceId: OD_WORKSPACE }) },
+    NOW,
+  );
+  expect(topLevel.ok).toBe(true);
+  if (topLevel.ok) expect(topLevel.snapshot.windows.length).toBe(2);
+
+  const start = parseOdDeviceStart(JSON.stringify(odDeviceStartBody));
+  expect(start).not.toBe(null);
+  if (start !== null) {
+    expect(start.userCode).toBe('DEMO42');
+    expect(start.activationUrl).toContain('userCode=DEMO42');
+  }
+  const token = parseOdDeviceToken(JSON.stringify(odApprovedBody));
+  expect(token).not.toBe(null);
+  if (token !== null) {
+    expect(token.status).toBe('approved');
+    expect(token.controlKey).toBe('ctrl_demo_secret');
+    expect(token.account).toBe('designer@example.com');
+  }
+});
+
+test('pane connects OpenDesign with device authorization and shows its card between Codex and Command Code', async () => {
+  const { handler, odUrls, odAuth } = httpFor({ od: 'approve' });
+  const site = await mount({ register, site: 'pane', id: 'commandcode-usage', http: handler });
+  expect(site.state().odStatus).toBe('needs-auth');
+  expect(find(site, { label: '连接 OpenDesign' })).toBeDefined();
+
+  await press(site, { label: '连接 OpenDesign' });
+  expect(site.state().odStatus).toBe('pending');
+  expect(site.state().odUserCode).toBe('DEMO42');
+  expect(String(site.state().odAuthUrl)).toContain('userCode=DEMO42');
+  expect(find(site, { text: /授权码/ })).toBeDefined();
+  expect(find(site, { text: 'DEMO42' })).toBeDefined();
+  expect(find(site, { label: '打开 OpenDesign 授权页' })).toBeDefined();
+
+  await press(site, { label: '我已完成授权' });
+  expect(site.state().odStatus).toBe('ready');
+  expect(site.state().odHasAuth).toBe(true);
+  expect(String(site.state().odAccount)).toBe('designer@example.com');
+  expect(odUrls.some((url) => url.endsWith('/api/v1/cli/device-authorizations'))).toBe(true);
+  expect(odUrls.some((url) => url.endsWith('/token'))).toBe(true);
+  expect(odUrls.some((url) => url.endsWith('/v1/wallet/balance'))).toBe(true);
+  expect(odUrls.some((url) => url.includes('/billing/preflight'))).toBe(true);
+  expect(odAuth.some((value) => value === 'Bearer ctrl_demo_secret')).toBe(true);
+  expect(find(site, { label: 'Go' })).toBeDefined();
+  expect(find(site, { text: /账号 designer@example.com/ })).toBeDefined();
+  expect(find(site, { text: /API 钱包/ })).toBeDefined();
+  expect(find(site, { text: /\$12\.30/ })).toBeDefined();
+  expect(find(site, { text: /剩余 75%/ })).toBeDefined();
+  expect(find(site, { text: /剩余 63.6%/ })).toBeDefined();
+  expect(find(site, { text: /\$4\.50 \/ \$18\.00/ })).toBeDefined();
+  expect(find(site, { text: /\$20\.00 \/ \$55\.00/ })).toBeDefined();
+  const sourceOf = (key: string): string => {
+    const found = find(site, { key });
+    return found ? String((found.node.props as Record<string, unknown>).source ?? '') : '';
+  };
+  expect(sourceOf('od-ring-five')).toContain('>25%</text>');
+  expect(sourceOf('od-ring-week')).toContain('>36.4%</text>');
+
+  const treeJson = JSON.stringify(site.tree());
+  const codexAt = treeJson.indexOf('codex-group');
+  const odAt = treeJson.indexOf('od-group');
+  const dividerAt = treeJson.indexOf('divider');
+  expect(codexAt >= 0 && odAt > codexAt && dividerAt > odAt).toBe(true);
+
+  const answer = await runCommand(site, 'ccusage');
+  const commandText = String(answer.text ?? '');
+  expect(commandText).toContain('OpenDesign · Go：5h 剩余 75% · 周 剩余 63.6%');
+});
+
+test('OpenDesign device authorization stays pending quietly and reports expired codes', async () => {
+  const pending = httpFor({ od: 'pending' });
+  const site = await mount({ register, site: 'pane', id: 'commandcode-usage', http: pending.handler });
+  await press(site, { label: '连接 OpenDesign' });
+  await press(site, { label: '我已完成授权' });
+  expect(site.state().odStatus).toBe('pending');
+  expect(site.state().odHasAuth).toBe(false);
+  await press(site, { label: '取消' });
+  expect(site.state().odStatus).toBe('needs-auth');
+
+  const expired = httpFor({ od: 'expired' });
+  const second = await mount({ register, site: 'pane', id: 'commandcode-usage', http: expired.handler });
+  await press(second, { label: '连接 OpenDesign' });
+  await press(second, { label: '我已完成授权' });
+  expect(second.state().odStatus).toBe('needs-auth');
+  expect(String(second.state().odError)).toContain('过期');
 });

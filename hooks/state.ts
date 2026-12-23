@@ -22,6 +22,19 @@ export const state = defineState({
   codexError: { default: '' },
   // Loopback port of the bundled helper's HTTP bridge (0 = not discovered yet).
   codexPort: { default: 0 },
+  // OpenDesign Cloud (AMR / Vela): idle | loading | ready | error | needs-auth | pending
+  odStatus: { default: 'idle' },
+  // JSON string of the last OpenDesignSnapshot.
+  odData: { default: '' },
+  odFetchedAt: { default: 0 },
+  odError: { default: '' },
+  odHasAuth: { default: false },
+  odAccount: { default: '' },
+  // Pending device-authorization details shown while the user approves in the browser.
+  odAuthDeviceId: { default: '' },
+  odUserCode: { default: '' },
+  odAuthUrl: { default: '' },
+  odAuthExpiresAt: { default: 0 },
 });
 
 // Gives `ctx.state` literal keys and value types in the editor.

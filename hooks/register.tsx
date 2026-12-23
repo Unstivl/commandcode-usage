@@ -1,9 +1,19 @@
 import type { Register, RenderTree } from '@minimax/mcode-plugin-extension';
-import { Box, Button, Input, Spinner, Switch, Svg, Tag, Text } from '@minimax/mcode-plugin-extension/ui';
+import { Box, Button, Input, Link, Spinner, Switch, Svg, Tag, Text } from '@minimax/mcode-plugin-extension/ui';
 import { BASE_URL, analyze } from './usage';
 import type { QuotaWindow } from './usage';
 import { codexPlanLabel, codexSourceLabel, codexSummaryLine, parseCodexSnapshot } from './codex';
 import { dualRingSvg } from './graphics';
+import {
+  OD_API_BASE,
+  analyzeOpenDesign,
+  odSummaryLine,
+  openDesignWorkspaceId,
+  parseOdDeviceStart,
+  parseOdDeviceToken,
+  parseOpenDesignSnapshot,
+} from './opendesign';
+import type { OpenDesignSnapshot } from './opendesign';
 import {
   FIVE_HOUR_MS,
   TIME_BAR_COLOR,
@@ -174,6 +184,165 @@ function windowBlock(spec: QuotaBlockSpec): RenderTree {
 
 export const register: Register = (on) => {
   on('session.start', async (ctx) => {
+    const refreshOpenDesign = async (): Promise<void> => {
+      if (ctx.state.get('odStatus') === 'loading') return;
+      const stored = await ctx.store.get('opendesignControlKey');
+      const key = typeof stored === 'string' ? stored.trim() : '';
+      if (key === '') {
+        await ctx.state.set('odHasAuth', false);
+        if (ctx.state.get('odStatus') !== 'pending') {
+          await ctx.state.set('odStatus', 'needs-auth');
+          if (ctx.state.get('odData') !== '') {
+            await ctx.state.set('odData', '');
+            await ctx.state.set('odFetchedAt', 0);
+          }
+        }
+        return;
+      }
+      await ctx.state.set('odHasAuth', true);
+      await ctx.state.set('odStatus', 'loading');
+      await ctx.state.set('odError', '');
+      try {
+        const headers = { authorization: 'Bearer ' + key, accept: 'application/json' };
+        const account = ctx.state.get('odAccount') || '';
+        const now = ctx.clock.now();
+        const walletRes = await ctx.http.fetch(OD_API_BASE + '/v1/wallet/balance', { headers });
+        let result = analyzeOpenDesign(
+          { wallet: walletRes, plan: { status: 0, ok: false, text: '' } },
+          now,
+          account,
+        );
+        if (walletRes.ok) {
+          const workspaceId = openDesignWorkspaceId(walletRes.text);
+          if (workspaceId !== '') {
+            const planBase = OD_API_BASE + '/v1/workspaces/' + encodeURIComponent(workspaceId) + '/billing';
+            let planRes = await ctx.http.fetch(planBase + '/preflight', { headers });
+            if (planRes.status === 404 || planRes.status === 405) {
+              planRes = await ctx.http.fetch(planBase + '/coding-plan-usage', { headers });
+            }
+            result = analyzeOpenDesign({ wallet: walletRes, plan: planRes }, now, account);
+          }
+        }
+        if (!result.ok) {
+          const message = result.error;
+          if (result.auth) {
+            await ctx.store.delete('opendesignControlKey');
+            await ctx.store.delete('opendesignSnapshot');
+            await ctx.store.delete('opendesignFetchedAt');
+            await ctx.state.set('odHasAuth', false);
+            await ctx.state.set('odData', '');
+            await ctx.state.set('odFetchedAt', 0);
+            await ctx.state.set('odError', message);
+            await ctx.state.set('odStatus', 'needs-auth');
+          } else {
+            await ctx.state.set('odError', message);
+            await ctx.state.set('odStatus', 'error');
+          }
+          return;
+        }
+        const json = JSON.stringify(result.snapshot);
+        await ctx.state.set('odData', json);
+        await ctx.state.set('odFetchedAt', result.snapshot.fetchedAt);
+        await ctx.state.set('odError', '');
+        await ctx.state.set('odStatus', 'ready');
+        await ctx.store.set('opendesignSnapshot', json);
+        await ctx.store.set('opendesignFetchedAt', result.snapshot.fetchedAt);
+      } catch (error) {
+        await ctx.state.set('odError', '请求失败：' + errorText(error));
+        await ctx.state.set('odStatus', 'error');
+      }
+    };
+    const pollOpenDesignAuth = async (): Promise<void> => {
+      if (ctx.state.get('odStatus') !== 'pending') return;
+      const deviceId = ctx.state.get('odAuthDeviceId');
+      const storedSecret = await ctx.store.get('opendesignDeviceSecret');
+      const secret = typeof storedSecret === 'string' ? storedSecret : '';
+      if (deviceId === '' || secret === '') return;
+      const expiresAt = ctx.state.get('odAuthExpiresAt');
+      if (expiresAt > 0 && expiresAt <= ctx.clock.now()) {
+        await ctx.store.delete('opendesignDeviceId');
+        await ctx.store.delete('opendesignDeviceSecret');
+        await ctx.store.delete('opendesignUserCode');
+        await ctx.store.delete('opendesignAuthUrl');
+        await ctx.store.delete('opendesignAuthExpiresAt');
+        await ctx.state.set('odAuthDeviceId', '');
+        await ctx.state.set('odUserCode', '');
+        await ctx.state.set('odAuthUrl', '');
+        await ctx.state.set('odAuthExpiresAt', 0);
+        await ctx.state.set('odStatus', 'needs-auth');
+        await ctx.state.set('odError', 'OpenDesign 授权码已过期，请重新连接。');
+        await ctx.ui.toast('OpenDesign 授权码已过期，请重新生成。', { tone: 'warning' });
+        return;
+      }
+      try {
+        const res = await ctx.http.fetch(
+          OD_API_BASE + '/v1/cli/device-authorizations/' + encodeURIComponent(deviceId) + '/token',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ deviceSecret: secret }),
+          },
+        );
+        if (!res.ok) {
+          if (res.status === 400 || res.status === 404 || res.status === 409 || res.status === 410) {
+            await ctx.store.delete('opendesignDeviceId');
+            await ctx.store.delete('opendesignDeviceSecret');
+            await ctx.store.delete('opendesignUserCode');
+            await ctx.store.delete('opendesignAuthUrl');
+            await ctx.store.delete('opendesignAuthExpiresAt');
+            await ctx.state.set('odAuthDeviceId', '');
+            await ctx.state.set('odUserCode', '');
+            await ctx.state.set('odAuthUrl', '');
+            await ctx.state.set('odAuthExpiresAt', 0);
+            await ctx.state.set('odStatus', 'needs-auth');
+            await ctx.state.set('odError', 'OpenDesign 授权失败（HTTP ' + res.status + '），请重新连接。');
+          }
+          return;
+        }
+        const token = parseOdDeviceToken(res.text);
+        if (token === null) return;
+        if (token.status === 'approved') {
+          if (token.controlKey === '') {
+            await ctx.state.set('odError', 'OpenDesign 授权响应缺少 controlKey，请重新连接。');
+            return;
+          }
+          await ctx.store.set('opendesignControlKey', token.controlKey);
+          await ctx.store.set('opendesignAccount', token.account);
+          await ctx.store.delete('opendesignDeviceId');
+          await ctx.store.delete('opendesignDeviceSecret');
+          await ctx.store.delete('opendesignUserCode');
+          await ctx.store.delete('opendesignAuthUrl');
+          await ctx.store.delete('opendesignAuthExpiresAt');
+          await ctx.state.set('odAuthDeviceId', '');
+          await ctx.state.set('odUserCode', '');
+          await ctx.state.set('odAuthUrl', '');
+          await ctx.state.set('odAuthExpiresAt', 0);
+          await ctx.state.set('odAccount', token.account);
+          await ctx.state.set('odHasAuth', true);
+          await ctx.state.set('odError', '');
+          await ctx.ui.toast('OpenDesign 已连接，正在读取额度…');
+          await refreshOpenDesign();
+        } else if (token.status === 'expired' || token.status === 'rejected') {
+          await ctx.store.delete('opendesignDeviceId');
+          await ctx.store.delete('opendesignDeviceSecret');
+          await ctx.store.delete('opendesignUserCode');
+          await ctx.store.delete('opendesignAuthUrl');
+          await ctx.store.delete('opendesignAuthExpiresAt');
+          await ctx.state.set('odAuthDeviceId', '');
+          await ctx.state.set('odUserCode', '');
+          await ctx.state.set('odAuthUrl', '');
+          await ctx.state.set('odAuthExpiresAt', 0);
+          await ctx.state.set('odStatus', 'needs-auth');
+          await ctx.state.set(
+            'odError',
+            token.status === 'expired' ? 'OpenDesign 授权码已过期，请重新连接。' : 'OpenDesign 授权被拒绝，请重新连接。',
+          );
+          await ctx.ui.toast('OpenDesign 授权未完成，请重新连接。', { tone: 'warning' });
+        }
+      } catch (error) {
+        await ctx.state.set('odError', '轮询授权状态失败：' + errorText(error));
+      }
+    };
     const refreshCommandCode = async (): Promise<void> => {
       if (ctx.state.get('status') !== 'loading') {
         const stored = await ctx.store.get('apiKey');
@@ -289,9 +458,11 @@ export const register: Register = (on) => {
     const refresh = async (): Promise<void> => {
       await refreshCommandCode();
       await refreshCodex();
+      await refreshOpenDesign();
     };
     if (ctx.state.get('status') === 'loading') await ctx.state.set('status', 'idle');
     if (ctx.state.get('codexStatus') === 'loading') await ctx.state.set('codexStatus', 'idle');
+    if (ctx.state.get('odStatus') === 'loading') await ctx.state.set('odStatus', 'idle');
 
     const storedKey = await ctx.store.get('apiKey');
     const key = typeof storedKey === 'string' ? storedKey.trim() : '';
@@ -318,6 +489,48 @@ export const register: Register = (on) => {
         }
       }
     }
+    const storedOdKey = await ctx.store.get('opendesignControlKey');
+    const hasOdKey = typeof storedOdKey === 'string' && storedOdKey.trim() !== '';
+    await ctx.state.set('odHasAuth', hasOdKey);
+    const storedOdAccount = await ctx.store.get('opendesignAccount');
+    if (typeof storedOdAccount === 'string') await ctx.state.set('odAccount', storedOdAccount);
+    if (ctx.state.get('odData') === '') {
+      const cachedOd = await ctx.store.get('opendesignSnapshot');
+      if (typeof cachedOd === 'string') {
+        const snapshot = parseOpenDesignSnapshot(cachedOd);
+        if (snapshot !== null) {
+          await ctx.state.set('odData', cachedOd);
+          await ctx.state.set('odFetchedAt', snapshot.fetchedAt);
+          await ctx.state.set('odStatus', 'ready');
+        }
+      }
+    }
+    const storedOdDeviceId = await ctx.store.get('opendesignDeviceId');
+    const storedOdSecret = await ctx.store.get('opendesignDeviceSecret');
+    if (
+      typeof storedOdDeviceId === 'string' &&
+      storedOdDeviceId !== '' &&
+      typeof storedOdSecret === 'string' &&
+      storedOdSecret !== ''
+    ) {
+      const storedOdExpires = await ctx.store.get('opendesignAuthExpiresAt');
+      const expiresAt = typeof storedOdExpires === 'number' ? storedOdExpires : 0;
+      if (expiresAt <= 0 || expiresAt > ctx.clock.now()) {
+        await ctx.state.set('odAuthDeviceId', storedOdDeviceId);
+        await ctx.state.set('odAuthExpiresAt', expiresAt);
+        const storedOdCode = await ctx.store.get('opendesignUserCode');
+        if (typeof storedOdCode === 'string') await ctx.state.set('odUserCode', storedOdCode);
+        const storedOdUrl = await ctx.store.get('opendesignAuthUrl');
+        if (typeof storedOdUrl === 'string') await ctx.state.set('odAuthUrl', storedOdUrl);
+        if (!hasOdKey) await ctx.state.set('odStatus', 'pending');
+      } else {
+        await ctx.store.delete('opendesignDeviceId');
+        await ctx.store.delete('opendesignDeviceSecret');
+        await ctx.store.delete('opendesignUserCode');
+        await ctx.store.delete('opendesignAuthUrl');
+        await ctx.store.delete('opendesignAuthExpiresAt');
+      }
+    }
     const storedBand = await ctx.store.get('showBand');
     if (typeof storedBand === 'string') {
       await ctx.state.set('showBand', storedBand === '1');
@@ -338,7 +551,7 @@ export const register: Register = (on) => {
     try {
       await ctx.command.register({
         name: 'ccusage',
-        description: '查看 Codex（ChatGPT）与 Command Code 套餐额度',
+        description: '查看 Codex（ChatGPT）、OpenDesign 与 Command Code 套餐额度',
       });
     } catch {
       // The name is taken by a built-in, a skill or another plugin; the pane still works.
@@ -351,6 +564,11 @@ export const register: Register = (on) => {
     ctx.clock.every(30_000, async () => {
       if (ctx.state.get('codexStatus') !== 'error') return;
       await refreshCodex();
+      ctx.ui.invalidate();
+    });
+    ctx.clock.every(3000, async () => {
+      if (ctx.state.get('odStatus') !== 'pending') return;
+      await pollOpenDesignAuth();
       ctx.ui.invalidate();
     });
   });
@@ -373,9 +591,12 @@ export const register: Register = (on) => {
     if (!ctx.state.get('showBand')) return undefined;
     const snapshot = parseSnapshot(ctx.state.get('data'));
     const codexSnapshot = parseCodexSnapshot(ctx.state.get('codexData'));
+    const odSnapshot = parseOpenDesignSnapshot(ctx.state.get('odData'));
     const status = ctx.state.get('status');
     const codexStatus = ctx.state.get('codexStatus');
+    const odStatus = ctx.state.get('odStatus');
     const hasKey = ctx.state.get('hasKey');
+    const odHasAuth = ctx.state.get('odHasAuth');
     const percents: number[] = [];
     if (snapshot !== null) {
       for (const win of [snapshot.fiveHour, snapshot.weekly, snapshot.monthly]) {
@@ -385,7 +606,10 @@ export const register: Register = (on) => {
     if (codexSnapshot !== null) {
       for (const win of codexSnapshot.windows) percents.push(win.usedPercent);
     }
-    const loading = status === 'loading' || codexStatus === 'loading';
+    if (odSnapshot !== null) {
+      for (const win of odSnapshot.windows) percents.push(win.percent);
+    }
+    const loading = status === 'loading' || codexStatus === 'loading' || odStatus === 'loading';
     let label = '额度 未配置';
     let icon: 'list' | 'settings' | 'warning' = 'settings';
     if (percents.length > 0) {
@@ -396,10 +620,10 @@ export const register: Register = (on) => {
     } else if (loading) {
       label = '额度 读取中…';
       icon = 'list';
-    } else if (status === 'error' || codexStatus === 'error') {
+    } else if (status === 'error' || codexStatus === 'error' || odStatus === 'error') {
       label = '额度 读取失败';
       icon = 'warning';
-    } else if (hasKey) {
+    } else if (hasKey || odHasAuth) {
       label = '额度';
       icon = 'list';
     }
@@ -420,6 +644,246 @@ export const register: Register = (on) => {
   });
 
   on('ui.render', { site: 'pane', id: 'commandcode-usage' }, async (ctx, e, next) => {
+    const refreshOpenDesign = async (): Promise<void> => {
+      if (ctx.state.get('odStatus') === 'loading') return;
+      const stored = await ctx.store.get('opendesignControlKey');
+      const key = typeof stored === 'string' ? stored.trim() : '';
+      if (key === '') {
+        await ctx.state.set('odHasAuth', false);
+        if (ctx.state.get('odStatus') !== 'pending') {
+          await ctx.state.set('odStatus', 'needs-auth');
+          if (ctx.state.get('odData') !== '') {
+            await ctx.state.set('odData', '');
+            await ctx.state.set('odFetchedAt', 0);
+          }
+        }
+        return;
+      }
+      await ctx.state.set('odHasAuth', true);
+      await ctx.state.set('odStatus', 'loading');
+      await ctx.state.set('odError', '');
+      try {
+        const headers = { authorization: 'Bearer ' + key, accept: 'application/json' };
+        const account = ctx.state.get('odAccount') || '';
+        const now = ctx.clock.now();
+        const walletRes = await ctx.http.fetch(OD_API_BASE + '/v1/wallet/balance', { headers });
+        let result = analyzeOpenDesign(
+          { wallet: walletRes, plan: { status: 0, ok: false, text: '' } },
+          now,
+          account,
+        );
+        if (walletRes.ok) {
+          const workspaceId = openDesignWorkspaceId(walletRes.text);
+          if (workspaceId !== '') {
+            const planBase = OD_API_BASE + '/v1/workspaces/' + encodeURIComponent(workspaceId) + '/billing';
+            let planRes = await ctx.http.fetch(planBase + '/preflight', { headers });
+            if (planRes.status === 404 || planRes.status === 405) {
+              planRes = await ctx.http.fetch(planBase + '/coding-plan-usage', { headers });
+            }
+            result = analyzeOpenDesign({ wallet: walletRes, plan: planRes }, now, account);
+          }
+        }
+        if (!result.ok) {
+          const message = result.error;
+          if (result.auth) {
+            await ctx.store.delete('opendesignControlKey');
+            await ctx.store.delete('opendesignSnapshot');
+            await ctx.store.delete('opendesignFetchedAt');
+            await ctx.state.set('odHasAuth', false);
+            await ctx.state.set('odData', '');
+            await ctx.state.set('odFetchedAt', 0);
+            await ctx.state.set('odError', message);
+            await ctx.state.set('odStatus', 'needs-auth');
+          } else {
+            await ctx.state.set('odError', message);
+            await ctx.state.set('odStatus', 'error');
+          }
+          return;
+        }
+        const json = JSON.stringify(result.snapshot);
+        await ctx.state.set('odData', json);
+        await ctx.state.set('odFetchedAt', result.snapshot.fetchedAt);
+        await ctx.state.set('odError', '');
+        await ctx.state.set('odStatus', 'ready');
+        await ctx.store.set('opendesignSnapshot', json);
+        await ctx.store.set('opendesignFetchedAt', result.snapshot.fetchedAt);
+      } catch (error) {
+        await ctx.state.set('odError', '请求失败：' + errorText(error));
+        await ctx.state.set('odStatus', 'error');
+      }
+    };
+    const pollOpenDesignAuth = async (): Promise<void> => {
+      if (ctx.state.get('odStatus') !== 'pending') return;
+      const deviceId = ctx.state.get('odAuthDeviceId');
+      const storedSecret = await ctx.store.get('opendesignDeviceSecret');
+      const secret = typeof storedSecret === 'string' ? storedSecret : '';
+      if (deviceId === '' || secret === '') return;
+      const expiresAt = ctx.state.get('odAuthExpiresAt');
+      if (expiresAt > 0 && expiresAt <= ctx.clock.now()) {
+        await ctx.store.delete('opendesignDeviceId');
+        await ctx.store.delete('opendesignDeviceSecret');
+        await ctx.store.delete('opendesignUserCode');
+        await ctx.store.delete('opendesignAuthUrl');
+        await ctx.store.delete('opendesignAuthExpiresAt');
+        await ctx.state.set('odAuthDeviceId', '');
+        await ctx.state.set('odUserCode', '');
+        await ctx.state.set('odAuthUrl', '');
+        await ctx.state.set('odAuthExpiresAt', 0);
+        await ctx.state.set('odStatus', 'needs-auth');
+        await ctx.state.set('odError', 'OpenDesign 授权码已过期，请重新连接。');
+        await ctx.ui.toast('OpenDesign 授权码已过期，请重新生成。', { tone: 'warning' });
+        return;
+      }
+      try {
+        const res = await ctx.http.fetch(
+          OD_API_BASE + '/v1/cli/device-authorizations/' + encodeURIComponent(deviceId) + '/token',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ deviceSecret: secret }),
+          },
+        );
+        if (!res.ok) {
+          if (res.status === 400 || res.status === 404 || res.status === 409 || res.status === 410) {
+            await ctx.store.delete('opendesignDeviceId');
+            await ctx.store.delete('opendesignDeviceSecret');
+            await ctx.store.delete('opendesignUserCode');
+            await ctx.store.delete('opendesignAuthUrl');
+            await ctx.store.delete('opendesignAuthExpiresAt');
+            await ctx.state.set('odAuthDeviceId', '');
+            await ctx.state.set('odUserCode', '');
+            await ctx.state.set('odAuthUrl', '');
+            await ctx.state.set('odAuthExpiresAt', 0);
+            await ctx.state.set('odStatus', 'needs-auth');
+            await ctx.state.set('odError', 'OpenDesign 授权失败（HTTP ' + res.status + '），请重新连接。');
+          }
+          return;
+        }
+        const token = parseOdDeviceToken(res.text);
+        if (token === null) return;
+        if (token.status === 'approved') {
+          if (token.controlKey === '') {
+            await ctx.state.set('odError', 'OpenDesign 授权响应缺少 controlKey，请重新连接。');
+            return;
+          }
+          await ctx.store.set('opendesignControlKey', token.controlKey);
+          await ctx.store.set('opendesignAccount', token.account);
+          await ctx.store.delete('opendesignDeviceId');
+          await ctx.store.delete('opendesignDeviceSecret');
+          await ctx.store.delete('opendesignUserCode');
+          await ctx.store.delete('opendesignAuthUrl');
+          await ctx.store.delete('opendesignAuthExpiresAt');
+          await ctx.state.set('odAuthDeviceId', '');
+          await ctx.state.set('odUserCode', '');
+          await ctx.state.set('odAuthUrl', '');
+          await ctx.state.set('odAuthExpiresAt', 0);
+          await ctx.state.set('odAccount', token.account);
+          await ctx.state.set('odHasAuth', true);
+          await ctx.state.set('odError', '');
+          await ctx.ui.toast('OpenDesign 已连接，正在读取额度…');
+          await refreshOpenDesign();
+        } else if (token.status === 'expired' || token.status === 'rejected') {
+          await ctx.store.delete('opendesignDeviceId');
+          await ctx.store.delete('opendesignDeviceSecret');
+          await ctx.store.delete('opendesignUserCode');
+          await ctx.store.delete('opendesignAuthUrl');
+          await ctx.store.delete('opendesignAuthExpiresAt');
+          await ctx.state.set('odAuthDeviceId', '');
+          await ctx.state.set('odUserCode', '');
+          await ctx.state.set('odAuthUrl', '');
+          await ctx.state.set('odAuthExpiresAt', 0);
+          await ctx.state.set('odStatus', 'needs-auth');
+          await ctx.state.set(
+            'odError',
+            token.status === 'expired' ? 'OpenDesign 授权码已过期，请重新连接。' : 'OpenDesign 授权被拒绝，请重新连接。',
+          );
+          await ctx.ui.toast('OpenDesign 授权未完成，请重新连接。', { tone: 'warning' });
+        }
+      } catch (error) {
+        await ctx.state.set('odError', '轮询授权状态失败：' + errorText(error));
+      }
+    };
+    const startOpenDesignAuth = async (): Promise<void> => {
+      await ctx.store.delete('opendesignDeviceId');
+      await ctx.store.delete('opendesignDeviceSecret');
+      await ctx.store.delete('opendesignUserCode');
+      await ctx.store.delete('opendesignAuthUrl');
+      await ctx.store.delete('opendesignAuthExpiresAt');
+      await ctx.state.set('odAuthDeviceId', '');
+      await ctx.state.set('odUserCode', '');
+      await ctx.state.set('odAuthUrl', '');
+      await ctx.state.set('odAuthExpiresAt', 0);
+      await ctx.state.set('odStatus', 'pending');
+      await ctx.state.set('odError', '');
+      try {
+        const res = await ctx.http.fetch(OD_API_BASE + '/v1/cli/device-authorizations', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ cliVersion: '0.3.0', host: 'MCode', profile: 'prod' }),
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const parsed = parseOdDeviceStart(res.text);
+        if (parsed === null) throw new Error('授权接口返回的数据格式无效');
+        await ctx.state.set('odAuthDeviceId', parsed.deviceId);
+        await ctx.state.set('odUserCode', parsed.userCode);
+        await ctx.state.set('odAuthUrl', parsed.activationUrl);
+        await ctx.state.set('odAuthExpiresAt', parsed.expiresAt ?? 0);
+        await ctx.store.set('opendesignDeviceId', parsed.deviceId);
+        await ctx.store.set('opendesignDeviceSecret', parsed.deviceSecret);
+        await ctx.store.set('opendesignUserCode', parsed.userCode);
+        await ctx.store.set('opendesignAuthUrl', parsed.activationUrl);
+        await ctx.store.set('opendesignAuthExpiresAt', parsed.expiresAt ?? 0);
+        await ctx.ui.toast('OpenDesign 授权码：' + parsed.userCode + '，请在浏览器打开授权页确认。');
+      } catch (error) {
+        await ctx.store.delete('opendesignDeviceId');
+        await ctx.store.delete('opendesignDeviceSecret');
+        await ctx.store.delete('opendesignUserCode');
+        await ctx.store.delete('opendesignAuthUrl');
+        await ctx.store.delete('opendesignAuthExpiresAt');
+        await ctx.state.set('odAuthDeviceId', '');
+        await ctx.state.set('odUserCode', '');
+        await ctx.state.set('odAuthUrl', '');
+        await ctx.state.set('odAuthExpiresAt', 0);
+        await ctx.state.set('odStatus', 'needs-auth');
+        await ctx.state.set('odError', '生成授权码失败：' + errorText(error));
+        await ctx.ui.toast('生成 OpenDesign 授权码失败，请稍后重试。', { tone: 'warning' });
+      }
+    };
+    const cancelOpenDesignAuth = async (): Promise<void> => {
+      await ctx.store.delete('opendesignDeviceId');
+      await ctx.store.delete('opendesignDeviceSecret');
+      await ctx.store.delete('opendesignUserCode');
+      await ctx.store.delete('opendesignAuthUrl');
+      await ctx.store.delete('opendesignAuthExpiresAt');
+      await ctx.state.set('odAuthDeviceId', '');
+      await ctx.state.set('odUserCode', '');
+      await ctx.state.set('odAuthUrl', '');
+      await ctx.state.set('odAuthExpiresAt', 0);
+      await ctx.state.set('odStatus', ctx.state.get('odHasAuth') ? 'ready' : 'needs-auth');
+      await ctx.state.set('odError', '');
+    };
+    const disconnectOpenDesign = async (): Promise<void> => {
+      await ctx.store.delete('opendesignDeviceId');
+      await ctx.store.delete('opendesignDeviceSecret');
+      await ctx.store.delete('opendesignUserCode');
+      await ctx.store.delete('opendesignAuthUrl');
+      await ctx.store.delete('opendesignAuthExpiresAt');
+      await ctx.state.set('odAuthDeviceId', '');
+      await ctx.state.set('odUserCode', '');
+      await ctx.state.set('odAuthUrl', '');
+      await ctx.state.set('odAuthExpiresAt', 0);
+      await ctx.store.delete('opendesignControlKey');
+      await ctx.store.delete('opendesignSnapshot');
+      await ctx.store.delete('opendesignFetchedAt');
+      await ctx.store.delete('opendesignAccount');
+      await ctx.state.set('odHasAuth', false);
+      await ctx.state.set('odStatus', 'needs-auth');
+      await ctx.state.set('odData', '');
+      await ctx.state.set('odFetchedAt', 0);
+      await ctx.state.set('odError', '');
+      await ctx.state.set('odAccount', '');
+      await ctx.ui.toast('已断开 OpenDesign 账号');
+    };
     const refreshCommandCode = async (): Promise<void> => {
       if (ctx.state.get('status') !== 'loading') {
         const stored = await ctx.store.get('apiKey');
@@ -535,6 +999,7 @@ export const register: Register = (on) => {
     const refresh = async (): Promise<void> => {
       await refreshCommandCode();
       await refreshCodex();
+      await refreshOpenDesign();
     };
 
     const saveKey = async (typed?: string): Promise<void> => {
@@ -563,6 +1028,15 @@ export const register: Register = (on) => {
     const codexStatus = ctx.state.get('codexStatus');
     const codexError = ctx.state.get('codexError');
     const codexFetchedAt = ctx.state.get('codexFetchedAt');
+    const odSnapshot = parseOpenDesignSnapshot(ctx.state.get('odData'));
+    const odStatus = ctx.state.get('odStatus');
+    const odError = ctx.state.get('odError');
+    const odFetchedAt = ctx.state.get('odFetchedAt');
+    const odHasAuth = ctx.state.get('odHasAuth');
+    const odAccount = ctx.state.get('odAccount');
+    const odUserCode = ctx.state.get('odUserCode');
+    const odAuthUrl = ctx.state.get('odAuthUrl');
+    const odAuthExpiresAt = ctx.state.get('odAuthExpiresAt');
     const now = ctx.clock.now();
     const groups: RenderTree[] = [];
 
@@ -681,6 +1155,210 @@ export const register: Register = (on) => {
       codexBody.push(
         Text({ key: 'codex-idle', size: 'sm', tone: 'secondary', children: '尚未读取 Codex 额度。' }),
       );
+    }
+
+    const odBody: Child[] = [];
+    const odTags: Child[] = [
+      Text({ key: 'od-title', size: 'base', weight: 'medium', children: 'OpenDesign' }),
+    ];
+    if (odSnapshot !== null) {
+      if (odSnapshot.planName !== '') {
+        const isFree = odSnapshot.tier.trim().toLowerCase() === 'free';
+        odTags.push(
+          Tag({ key: 'od-plan', label: odSnapshot.planName, ...(isFree ? {} : { tone: 'success' }) }),
+        );
+      }
+      if (odStatus === 'loading') {
+        odTags.push(Tag({ key: 'od-busy', label: '刷新中', tone: 'accent' }));
+      } else if (odStatus === 'error') {
+        odTags.push(Tag({ key: 'od-stale', label: '刷新失败', tone: 'warning' }));
+      }
+    } else if (odStatus === 'loading') {
+      odTags.push(Tag({ key: 'od-busy', label: '读取中', tone: 'accent' }));
+    } else if (odStatus === 'pending') {
+      odTags.push(Tag({ key: 'od-pending', label: '等待授权', tone: 'warning' }));
+    } else if (odStatus === 'error') {
+      odTags.push(Tag({ key: 'od-failed', label: '读取失败', tone: 'danger' }));
+    } else if (odStatus === 'needs-auth') {
+      odTags.push(Tag({ key: 'od-needs-auth', label: '未连接', tone: 'warning' }));
+    }
+    odBody.push(
+      Box({ key: 'od-header', direction: 'row', wrap: true, gap: '2', align: 'center', children: odTags }),
+    );
+
+    if (odSnapshot !== null) {
+      const account = odSnapshot.account || odAccount;
+      if (account !== '') {
+        odBody.push(Text({ key: 'od-account', size: 'sm', tone: 'secondary', children: `账号 ${account}` }));
+      }
+      odBody.push(
+        Box({
+          key: 'od-wallet-row',
+          direction: 'row',
+          align: 'center',
+          justify: 'between',
+          padding: '2',
+          radius: 'sm',
+          hover: { background: 'secondary' },
+          children: [
+            Text({ key: 'od-wallet-label', size: 'sm', tone: 'secondary', children: 'API 钱包' }),
+            Text({ key: 'od-wallet-value', size: 'base', tabular: true, children: usd(odSnapshot.balanceUsd) }),
+          ],
+        }),
+      );
+      if (odSnapshot.windows.length === 0) {
+        odBody.push(
+          Text({
+            key: 'od-no-windows',
+            size: 'sm',
+            tone: 'secondary',
+            children: odSnapshot.eligible
+              ? '本次没有取到 OpenDesign 额度窗口数据，可稍后刷新重试。'
+              : '当前账号没有 Coding Plan 额度窗口；API 钱包仍可单独使用。',
+          }),
+        );
+      }
+      for (let index = 0; index < odSnapshot.windows.length; index += 1) {
+        const win = odSnapshot.windows[index];
+        const level = levelTone(win.percent, win.exceeded);
+        const tag = win.exceeded
+          ? Tag({ key: 'exhausted', label: '已用尽', tone: 'danger' })
+          : level === 'warning'
+            ? Tag({ key: 'warn', label: '接近上限', tone: 'warning' })
+            : undefined;
+        odBody.push(
+          windowBlock({
+            prefix: 'od',
+            id: win.policyId || String(index),
+            label: win.label,
+            usedPercent: win.percent,
+            usedDetail: `${usd(win.used)} / ${usd(win.cap)}`,
+            resetsAt: win.resetsAt,
+            windowMs: win.durationSeconds > 0 ? win.durationSeconds * 1000 : null,
+            now,
+            tag,
+          }),
+        );
+      }
+      for (let index = 0; index < odSnapshot.warnings.length; index += 1) {
+        odBody.push(
+          Text({ key: `od-warning-${index}`, size: 'xs', tone: 'secondary', children: odSnapshot.warnings[index] }),
+        );
+      }
+      if (odStatus === 'error') {
+        odBody.push(Text({ key: 'od-error', size: 'sm', tone: 'secondary', children: odError || '未知错误' }));
+        odBody.push(
+          Button({ key: 'od-retry', label: '重试 OpenDesign', icon: 'refresh', variant: 'plain', onPress: refreshOpenDesign }),
+        );
+      }
+      odBody.push(
+        Box({
+          key: 'od-actions',
+          direction: 'row',
+          wrap: true,
+          gap: '2',
+          align: 'center',
+          children: [
+            Tag({ key: 'od-connected', label: '账号已连接' }),
+            Button({
+              key: 'od-disconnect',
+              label: '断开 OpenDesign',
+              icon: 'close',
+              variant: 'plain',
+              onPress: disconnectOpenDesign,
+            }),
+          ],
+        }),
+      );
+    } else if (odStatus === 'loading') {
+      odBody.push(Spinner({ key: 'od-spinner', label: '正在读取 OpenDesign 额度…' }));
+    } else if (odStatus === 'pending') {
+      if (odAuthUrl === '') {
+        odBody.push(Spinner({ key: 'od-auth-spinner', label: '正在生成 OpenDesign 授权码…' }));
+      } else {
+        odBody.push(
+          Text({
+            key: 'od-auth-hint',
+            size: 'sm',
+            tone: 'secondary',
+            children: '在浏览器打开授权页并确认授权码，完成后会自动读取额度。',
+          }),
+        );
+        odBody.push(
+          Box({
+            key: 'od-code-row',
+            direction: 'row',
+            wrap: true,
+            gap: '2',
+            align: 'center',
+            children: [
+              Text({ key: 'od-code-label', size: 'sm', tone: 'secondary', children: '授权码' }),
+              Text({ key: 'od-code-value', size: 'base', weight: 'semibold', tabular: true, children: odUserCode || '—' }),
+              odAuthExpiresAt > 0
+                ? Text({
+                    key: 'od-code-expiry',
+                    size: 'xs',
+                    tone: 'secondary',
+                    children: `有效期至 ${clockTime(odAuthExpiresAt)}`,
+                  })
+                : undefined,
+            ],
+          }),
+        );
+        odBody.push(
+          Link({
+            key: 'od-auth-link',
+            href: odAuthUrl,
+            label: '打开 OpenDesign 授权页',
+            size: 'sm',
+          }),
+        );
+        if (odError !== '') {
+          odBody.push(Text({ key: 'od-auth-error', size: 'sm', tone: 'secondary', children: odError }));
+        }
+        odBody.push(
+          Box({
+            key: 'od-auth-actions',
+            direction: 'row',
+            wrap: true,
+            gap: '2',
+            align: 'center',
+            children: [
+              Button({ key: 'od-auth-done', label: '我已完成授权', icon: 'check', onPress: pollOpenDesignAuth }),
+              Button({
+                key: 'od-auth-cancel',
+                label: '取消',
+                icon: 'close',
+                variant: 'plain',
+                onPress: cancelOpenDesignAuth,
+              }),
+            ],
+          }),
+        );
+      }
+    } else if (odStatus === 'error') {
+      odBody.push(Text({ key: 'od-error', size: 'sm', tone: 'secondary', children: odError || '未知错误' }));
+      odBody.push(
+        Button({ key: 'od-retry', label: '重试 OpenDesign', icon: 'refresh', onPress: refreshOpenDesign }),
+      );
+    } else if (odStatus === 'needs-auth') {
+      if (odError !== '') {
+        odBody.push(Text({ key: 'od-auth-error', size: 'sm', tone: 'secondary', children: odError }));
+      }
+      odBody.push(
+        Text({
+          key: 'od-auth-desc',
+          size: 'sm',
+          tone: 'secondary',
+          children:
+            '连接 OpenDesign 账号后读取 Coding Plan 额度（5 小时 / 7 天窗口）与 API 钱包余额。使用官方设备授权，不会读取或改动 MCode 的模型 Key。',
+        }),
+      );
+      odBody.push(
+        Button({ key: 'od-connect', label: '连接 OpenDesign', icon: 'link', onPress: startOpenDesignAuth }),
+      );
+    } else {
+      odBody.push(Text({ key: 'od-idle', size: 'sm', tone: 'secondary', children: '尚未读取 OpenDesign 额度。' }));
     }
 
     if (!hasKey || showKey) {
@@ -1055,8 +1733,8 @@ export const register: Register = (on) => {
       if (checked) await ctx.ui.toast('已开启：关闭面板后会自动重新打开');
     };
     const updatedText =
-      codexFetchedAt > 0 || fetchedAt > 0
-        ? `Codex ${codexFetchedAt > 0 ? clockTime(codexFetchedAt) : '—'} · Command Code ${fetchedAt > 0 ? clockTime(fetchedAt) : '—'}`
+      codexFetchedAt > 0 || odFetchedAt > 0 || fetchedAt > 0
+        ? `Codex ${codexFetchedAt > 0 ? clockTime(codexFetchedAt) : '—'} · OpenDesign ${odFetchedAt > 0 ? clockTime(odFetchedAt) : '—'} · Command Code ${fetchedAt > 0 ? clockTime(fetchedAt) : '—'}`
         : '尚未读取';
     const footer = Box({
       key: 'footer',
@@ -1099,7 +1777,7 @@ export const register: Register = (on) => {
                   key: 'pane-refresh',
                   label: '刷新',
                   icon: 'refresh',
-                  disabled: status === 'loading' || codexStatus === 'loading',
+                  disabled: status === 'loading' || codexStatus === 'loading' || odStatus === 'loading',
                   onPress: refresh,
                 }),
               ],
@@ -1113,13 +1791,13 @@ export const register: Register = (on) => {
       direction: 'column',
       gap: '4',
       children: [
-        Text({ key: 'title', size: 'lg', weight: 'semibold', children: 'Codex · Command Code 额度' }),
+        Text({ key: 'title', size: 'lg', weight: 'semibold', children: 'Codex · OpenDesign · Command Code 额度' }),
         Text({
           key: 'desc',
           size: 'sm',
           tone: 'secondary',
           children:
-            'Codex（ChatGPT）读取本机 MCode 的 OpenAI Codex 登录（失败时回退本机 Codex CLI）；Command Code 数据来自 api.commandcode.ai。同心双环：内环中心（绿点 + 已用 + 百分比）是已用额度，环旁蓝点标注重置已过比例；内环超过外环说明消耗快于时间。',
+            'Codex（ChatGPT）读取本机 MCode 的 OpenAI Codex 登录（失败时回退本机 Codex CLI）；OpenDesign 使用官方设备授权读取 Coding Plan 窗口与 API 钱包；Command Code 数据来自 api.commandcode.ai。同心双环：内环中心（绿点 + 已用 + 百分比）是已用额度，环旁蓝点标注重置已过比例；内环超过外环说明消耗快于时间。',
         }),
         Box({
           key: 'codex-group',
@@ -1129,6 +1807,15 @@ export const register: Register = (on) => {
           padding: '4',
           gap: '3',
           children: codexBody,
+        }),
+        Box({
+          key: 'od-group',
+          direction: 'column',
+          border: true,
+          radius: 'md',
+          padding: '4',
+          gap: '3',
+          children: odBody,
         }),
         Svg({ key: 'divider', source: DIVIDER_SVG, width: '100%', height: 2 }),
         Text({ key: 'cc-title', size: 'base', weight: 'medium', children: 'Command Code' }),
@@ -1143,21 +1830,21 @@ export const register: Register = (on) => {
     await ctx.ui.open({ id: PANE_ID, title: PANE_TITLE, focus: true });
     const snapshot = parseSnapshot(ctx.state.get('data'));
     const codexSnapshot = parseCodexSnapshot(ctx.state.get('codexData'));
+    const odSnapshot = parseOpenDesignSnapshot(ctx.state.get('odData'));
     const parts: string[] = [];
     if (codexSnapshot !== null) parts.push(codexSummaryLine(codexSnapshot));
+    if (odSnapshot !== null) parts.push(odSummaryLine(odSnapshot));
     if (snapshot !== null) parts.push(summaryLine(snapshot));
     if (parts.length > 0) return { text: parts.join(' ｜ ') };
     const status = ctx.state.get('status');
     const codexStatus = ctx.state.get('codexStatus');
-    if (status === 'error' || codexStatus === 'error') {
+    const odStatus = ctx.state.get('odStatus');
+    if (status === 'error' || codexStatus === 'error' || odStatus === 'error') {
       const messages: string[] = [];
       if (status === 'error') messages.push(`Command Code：${ctx.state.get('error') || '未知错误'}`);
       if (codexStatus === 'error') messages.push(`Codex：${ctx.state.get('codexError') || '未知错误'}`);
+      if (odStatus === 'error') messages.push(`OpenDesign：${ctx.state.get('odError') || '未知错误'}`);
       return { text: `额度读取失败：${messages.join('；')}`.slice(0, 300) };
     }
-    if (status === 'needs-key' && codexStatus === 'idle') {
-      return { text: '尚未配置 Command Code API Key，请在「订阅额度」面板中填写。' };
-    }
-    return { text: '已打开订阅额度面板，点「刷新」读取额度。' };
   });
 };
