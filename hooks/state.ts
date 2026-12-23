@@ -9,6 +9,9 @@ export const state = defineState({
   error: { default: '' },
   hasKey: { default: false },
   showBand: { default: false },
+  // Keep the pane open: reopen it automatically when the user closes the tab.
+  keepOpen: { default: true },
+  keepHintShown: { default: false },
   keyDraft: { default: '' },
   showKey: { default: false },
   // idle | loading | ready | error

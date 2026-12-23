@@ -384,6 +384,9 @@ test('pane opens a background tab on session start and carries a compact badge s
     expect(opened.focus ?? false).toBe(false);
   }
   expect(find(site, { type: 'Switch' })).toBeDefined();
+  expect(findAll(site, { type: 'Switch' }).length).toBe(2);
+  expect(site.state().keepOpen).toBe(true);
+  expect(find(site, { text: /关闭面板后自动重新打开（保持侧栏常开）/ })).toBeDefined();
 });
 
 test('compact badge shows the busiest window across both services and /ccusage reports both summaries', async () => {

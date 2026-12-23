@@ -322,6 +322,10 @@ export const register: Register = (on) => {
     if (typeof storedBand === 'string') {
       await ctx.state.set('showBand', storedBand === '1');
     }
+    const storedKeepOpen = await ctx.store.get('keepOpen');
+    if (typeof storedKeepOpen === 'string') {
+      await ctx.state.set('keepOpen', storedKeepOpen !== '0');
+    }
     await refresh();
     if (ctx.state.get('codexStatus') === 'error') {
       ctx.clock.after(4000, async () => {
@@ -349,6 +353,18 @@ export const register: Register = (on) => {
       await refreshCodex();
       ctx.ui.invalidate();
     });
+  });
+
+  on('ui.close', { id: 'commandcode-usage' }, async (ctx) => {
+    // The user closed the quota tab. Reopen it unless they turned the keep-open switch off.
+    if (!ctx.state.get('keepOpen')) return;
+    await ctx.ui.open({ id: PANE_ID, title: PANE_TITLE });
+    if (!ctx.state.get('keepHintShown')) {
+      await ctx.state.set('keepHintShown', true);
+      await ctx.ui.toast('已自动重新打开「订阅额度」。想真正关闭：先在面板底部关掉「关闭后自动重开」开关；关闭后可输入 /ccusage 重新打开。', {
+        tone: 'secondary',
+      });
+    }
   });
 
   on('ui.render', { site: 'above-prompt' }, (ctx) => {
@@ -1032,6 +1048,12 @@ export const register: Register = (on) => {
       await ctx.state.set('showBand', checked);
       await ctx.store.set('showBand', checked ? '1' : '0');
     };
+    const keepOpen = ctx.state.get('keepOpen');
+    const toggleKeepOpen = async (checked: boolean): Promise<void> => {
+      await ctx.state.set('keepOpen', checked);
+      await ctx.store.set('keepOpen', checked ? '1' : '0');
+      if (checked) await ctx.ui.toast('已开启：关闭面板后会自动重新打开');
+    };
     const updatedText =
       codexFetchedAt > 0 || fetchedAt > 0
         ? `Codex ${codexFetchedAt > 0 ? clockTime(codexFetchedAt) : '—'} · Command Code ${fetchedAt > 0 ? clockTime(fetchedAt) : '—'}`
@@ -1042,8 +1064,14 @@ export const register: Register = (on) => {
       gap: '2',
       children: [
         Switch({
+          key: 'keep-open-switch',
+          label: '关闭面板后自动重新打开（保持侧栏常开）',
+          checked: keepOpen,
+          onChange: toggleKeepOpen,
+        }),
+        Switch({
           key: 'band-switch',
-          label: '在消息框上方显示紧凑徽标（如 额度 剩余 64.8%）',
+          label: '在消息框上方显示紧凑徽标，点击可重新打开面板（如 额度 剩余 64.8%）',
           checked: showBand,
           onChange: toggleBand,
         }),
