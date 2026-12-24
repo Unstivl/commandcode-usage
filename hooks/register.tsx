@@ -15,6 +15,14 @@ import {
 } from './opendesign';
 import type { OpenDesignSnapshot } from './opendesign';
 import {
+  OC_USAGE_URL,
+  OC_USER_AGENT,
+  analyzeOpenCode,
+  ocSummaryLine,
+  parseOpenCodeSnapshot,
+} from './opencode';
+import type { OpenCodeSnapshot } from './opencode';
+import {
   FIVE_HOUR_MS,
   TIME_BAR_COLOR,
   WEEK_MS,
@@ -455,14 +463,57 @@ export const register: Register = (on) => {
         }
       }
     };
+    const refreshOpenCode = async (): Promise<void> => {
+      if (ctx.state.get('ocStatus') !== 'loading') {
+        const stored = await ctx.store.get('opencodeApiKey');
+        const key = typeof stored === 'string' ? stored.trim() : '';
+        if (key === '') {
+          await ctx.state.set('ocHasKey', false);
+          await ctx.state.set('ocStatus', 'needs-key');
+          if (ctx.state.get('ocData') !== '') {
+            await ctx.state.set('ocData', '');
+            await ctx.state.set('ocFetchedAt', 0);
+          }
+        } else {
+          await ctx.state.set('ocHasKey', true);
+          await ctx.state.set('ocStatus', 'loading');
+          await ctx.state.set('ocError', '');
+          try {
+            const res = await ctx.http.fetch(OC_USAGE_URL, {
+              headers: { authorization: 'Bearer ' + key, accept: 'application/json', 'user-agent': OC_USER_AGENT },
+            });
+            const result = analyzeOpenCode(res, ctx.clock.now());
+            if (!result.ok) {
+              await ctx.state.set('ocError', result.error);
+              await ctx.state.set('ocStatus', 'error');
+              if (result.auth) await ctx.state.set('ocShowKey', true);
+            } else {
+              const json = JSON.stringify(result.snapshot);
+              await ctx.state.set('ocData', json);
+              await ctx.state.set('ocFetchedAt', result.snapshot.fetchedAt);
+              await ctx.state.set('ocError', '');
+              await ctx.state.set('ocStatus', 'ready');
+              await ctx.state.set('ocShowKey', false);
+              await ctx.store.set('opencodeSnapshot', json);
+              await ctx.store.set('opencodeFetchedAt', result.snapshot.fetchedAt);
+            }
+          } catch (error) {
+            await ctx.state.set('ocError', '请求失败：' + errorText(error));
+            await ctx.state.set('ocStatus', 'error');
+          }
+        }
+      }
+    };
     const refresh = async (): Promise<void> => {
       await refreshCommandCode();
       await refreshCodex();
       await refreshOpenDesign();
+      await refreshOpenCode();
     };
     if (ctx.state.get('status') === 'loading') await ctx.state.set('status', 'idle');
     if (ctx.state.get('codexStatus') === 'loading') await ctx.state.set('codexStatus', 'idle');
     if (ctx.state.get('odStatus') === 'loading') await ctx.state.set('odStatus', 'idle');
+    if (ctx.state.get('ocStatus') === 'loading') await ctx.state.set('ocStatus', 'idle');
 
     const storedKey = await ctx.store.get('apiKey');
     const key = typeof storedKey === 'string' ? storedKey.trim() : '';
@@ -531,6 +582,28 @@ export const register: Register = (on) => {
         await ctx.store.delete('opendesignAuthExpiresAt');
       }
     }
+    const storedOcKey = await ctx.store.get('opencodeApiKey');
+    const hasOcKey = typeof storedOcKey === 'string' && storedOcKey.trim() !== '';
+    await ctx.state.set('ocHasKey', hasOcKey);
+    if (ctx.state.get('ocData') === '') {
+      const cachedOc = await ctx.store.get('opencodeSnapshot');
+      if (typeof cachedOc === 'string') {
+        const snapshot = parseOpenCodeSnapshot(cachedOc);
+        if (snapshot !== null) {
+          await ctx.state.set('ocData', cachedOc);
+          await ctx.state.set('ocFetchedAt', snapshot.fetchedAt);
+          await ctx.state.set('ocStatus', 'ready');
+        }
+      }
+    }
+    const storedFoldCodex = await ctx.store.get('foldCodex');
+    if (typeof storedFoldCodex === 'string') await ctx.state.set('foldCodex', storedFoldCodex === '1');
+    const storedFoldOd = await ctx.store.get('foldOd');
+    if (typeof storedFoldOd === 'string') await ctx.state.set('foldOd', storedFoldOd === '1');
+    const storedFoldOc = await ctx.store.get('foldOc');
+    if (typeof storedFoldOc === 'string') await ctx.state.set('foldOc', storedFoldOc === '1');
+    const storedFoldCc = await ctx.store.get('foldCc');
+    if (typeof storedFoldCc === 'string') await ctx.state.set('foldCc', storedFoldCc === '1');
     const storedBand = await ctx.store.get('showBand');
     if (typeof storedBand === 'string') {
       await ctx.state.set('showBand', storedBand === '1');
@@ -551,7 +624,7 @@ export const register: Register = (on) => {
     try {
       await ctx.command.register({
         name: 'ccusage',
-        description: '查看 Codex（ChatGPT）、OpenDesign 与 Command Code 套餐额度',
+        description: '查看 Codex（ChatGPT）、OpenDesign、OpenCode Go 与 Command Code 套餐额度',
       });
     } catch {
       // The name is taken by a built-in, a skill or another plugin; the pane still works.
@@ -594,9 +667,12 @@ export const register: Register = (on) => {
     const odSnapshot = parseOpenDesignSnapshot(ctx.state.get('odData'));
     const status = ctx.state.get('status');
     const codexStatus = ctx.state.get('codexStatus');
+    const ocSnapshot = parseOpenCodeSnapshot(ctx.state.get('ocData'));
     const odStatus = ctx.state.get('odStatus');
+    const ocStatus = ctx.state.get('ocStatus');
     const hasKey = ctx.state.get('hasKey');
     const odHasAuth = ctx.state.get('odHasAuth');
+    const ocHasKey = ctx.state.get('ocHasKey');
     const percents: number[] = [];
     if (snapshot !== null) {
       for (const win of [snapshot.fiveHour, snapshot.weekly, snapshot.monthly]) {
@@ -609,7 +685,10 @@ export const register: Register = (on) => {
     if (odSnapshot !== null) {
       for (const win of odSnapshot.windows) percents.push(win.percent);
     }
-    const loading = status === 'loading' || codexStatus === 'loading' || odStatus === 'loading';
+    if (ocSnapshot !== null) {
+      for (const win of ocSnapshot.windows) percents.push(win.percent);
+    }
+    const loading = status === 'loading' || codexStatus === 'loading' || odStatus === 'loading' || ocStatus === 'loading';
     let label = '额度 未配置';
     let icon: 'list' | 'settings' | 'warning' = 'settings';
     if (percents.length > 0) {
@@ -620,10 +699,10 @@ export const register: Register = (on) => {
     } else if (loading) {
       label = '额度 读取中…';
       icon = 'list';
-    } else if (status === 'error' || codexStatus === 'error' || odStatus === 'error') {
+    } else if (status === 'error' || codexStatus === 'error' || odStatus === 'error' || ocStatus === 'error') {
       label = '额度 读取失败';
       icon = 'warning';
-    } else if (hasKey || odHasAuth) {
+    } else if (hasKey || odHasAuth || ocHasKey) {
       label = '额度';
       icon = 'list';
     }
@@ -819,7 +898,7 @@ export const register: Register = (on) => {
         const res = await ctx.http.fetch(OD_API_BASE + '/v1/cli/device-authorizations', {
           method: 'POST',
           headers: { 'content-type': 'application/json', accept: 'application/json' },
-          body: JSON.stringify({ cliVersion: '0.3.0', host: 'MCode', profile: 'prod' }),
+          body: JSON.stringify({ cliVersion: '0.4.0', host: 'MCode', profile: 'prod' }),
         });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const parsed = parseOdDeviceStart(res.text);
@@ -996,10 +1075,52 @@ export const register: Register = (on) => {
         }
       }
     };
+    const refreshOpenCode = async (): Promise<void> => {
+      if (ctx.state.get('ocStatus') !== 'loading') {
+        const stored = await ctx.store.get('opencodeApiKey');
+        const key = typeof stored === 'string' ? stored.trim() : '';
+        if (key === '') {
+          await ctx.state.set('ocHasKey', false);
+          await ctx.state.set('ocStatus', 'needs-key');
+          if (ctx.state.get('ocData') !== '') {
+            await ctx.state.set('ocData', '');
+            await ctx.state.set('ocFetchedAt', 0);
+          }
+        } else {
+          await ctx.state.set('ocHasKey', true);
+          await ctx.state.set('ocStatus', 'loading');
+          await ctx.state.set('ocError', '');
+          try {
+            const res = await ctx.http.fetch(OC_USAGE_URL, {
+              headers: { authorization: 'Bearer ' + key, accept: 'application/json', 'user-agent': OC_USER_AGENT },
+            });
+            const result = analyzeOpenCode(res, ctx.clock.now());
+            if (!result.ok) {
+              await ctx.state.set('ocError', result.error);
+              await ctx.state.set('ocStatus', 'error');
+              if (result.auth) await ctx.state.set('ocShowKey', true);
+            } else {
+              const json = JSON.stringify(result.snapshot);
+              await ctx.state.set('ocData', json);
+              await ctx.state.set('ocFetchedAt', result.snapshot.fetchedAt);
+              await ctx.state.set('ocError', '');
+              await ctx.state.set('ocStatus', 'ready');
+              await ctx.state.set('ocShowKey', false);
+              await ctx.store.set('opencodeSnapshot', json);
+              await ctx.store.set('opencodeFetchedAt', result.snapshot.fetchedAt);
+            }
+          } catch (error) {
+            await ctx.state.set('ocError', '请求失败：' + errorText(error));
+            await ctx.state.set('ocStatus', 'error');
+          }
+        }
+      }
+    };
     const refresh = async (): Promise<void> => {
       await refreshCommandCode();
       await refreshCodex();
       await refreshOpenDesign();
+      await refreshOpenCode();
     };
 
     const saveKey = async (typed?: string): Promise<void> => {
@@ -1015,6 +1136,41 @@ export const register: Register = (on) => {
       await ctx.state.set('hasKey', true);
       await ctx.ui.toast('API Key 已保存，正在读取额度…');
       await refresh();
+    };
+
+    const toggleFoldCodex = async (): Promise<void> => {
+      const next = !ctx.state.get('foldCodex');
+      await ctx.state.set('foldCodex', next);
+      await ctx.store.set('foldCodex', next ? '1' : '0');
+    };
+    const toggleFoldOd = async (): Promise<void> => {
+      const next = !ctx.state.get('foldOd');
+      await ctx.state.set('foldOd', next);
+      await ctx.store.set('foldOd', next ? '1' : '0');
+    };
+    const toggleFoldOc = async (): Promise<void> => {
+      const next = !ctx.state.get('foldOc');
+      await ctx.state.set('foldOc', next);
+      await ctx.store.set('foldOc', next ? '1' : '0');
+    };
+    const toggleFoldCc = async (): Promise<void> => {
+      const next = !ctx.state.get('foldCc');
+      await ctx.state.set('foldCc', next);
+      await ctx.store.set('foldCc', next ? '1' : '0');
+    };
+    const saveOpenCodeKey = async (typed?: string): Promise<void> => {
+      const source = typeof typed === 'string' ? typed : ctx.state.get('ocKeyDraft');
+      const draft = source.trim();
+      if (draft === '') {
+        await ctx.ui.toast('请先粘贴 OpenCode Go API Key', { tone: 'warning' });
+        return;
+      }
+      await ctx.store.set('opencodeApiKey', draft);
+      await ctx.state.set('ocKeyDraft', '');
+      await ctx.state.set('ocShowKey', false);
+      await ctx.state.set('ocHasKey', true);
+      await ctx.ui.toast('OpenCode Go API Key 已保存，正在读取额度…');
+      await refreshOpenCode();
     };
 
     const snapshot = parseSnapshot(ctx.state.get('data'));
@@ -1037,6 +1193,17 @@ export const register: Register = (on) => {
     const odUserCode = ctx.state.get('odUserCode');
     const odAuthUrl = ctx.state.get('odAuthUrl');
     const odAuthExpiresAt = ctx.state.get('odAuthExpiresAt');
+    const ocSnapshot = parseOpenCodeSnapshot(ctx.state.get('ocData'));
+    const ocStatus = ctx.state.get('ocStatus');
+    const ocError = ctx.state.get('ocError');
+    const ocFetchedAt = ctx.state.get('ocFetchedAt');
+    const ocHasKey = ctx.state.get('ocHasKey');
+    const ocKeyDraft = ctx.state.get('ocKeyDraft');
+    const ocShowKey = ctx.state.get('ocShowKey');
+    const foldCodex = ctx.state.get('foldCodex');
+    const foldOd = ctx.state.get('foldOd');
+    const foldOc = ctx.state.get('foldOc');
+    const foldCc = ctx.state.get('foldCc');
     const now = ctx.clock.now();
     const groups: RenderTree[] = [];
 
@@ -1066,9 +1233,8 @@ export const register: Register = (on) => {
     } else if (codexStatus === 'error') {
       codexTags.push(Tag({ key: 'codex-failed', label: '读取失败', tone: 'danger' }));
     }
-    codexBody.push(
-      Box({ key: 'codex-header', direction: 'row', wrap: true, gap: '2', align: 'center', children: codexTags }),
-    );
+    codexTags.push(Button({ key: 'codex-fold', label: foldCodex ? '展开' : '收起', icon: foldCodex ? 'chevron-right' : 'chevron-down', variant: 'plain', size: 'xs', onPress: toggleFoldCodex }));
+    const codexHeader = Box({ key: 'codex-header', direction: 'row', wrap: true, gap: '2', align: 'center', children: codexTags });
 
     if (codexSnapshot !== null) {
       if (codexSnapshot.account !== '') {
@@ -1182,9 +1348,8 @@ export const register: Register = (on) => {
     } else if (odStatus === 'needs-auth') {
       odTags.push(Tag({ key: 'od-needs-auth', label: '未连接', tone: 'warning' }));
     }
-    odBody.push(
-      Box({ key: 'od-header', direction: 'row', wrap: true, gap: '2', align: 'center', children: odTags }),
-    );
+    odTags.push(Button({ key: 'od-fold', label: foldOd ? '展开' : '收起', icon: foldOd ? 'chevron-right' : 'chevron-down', variant: 'plain', size: 'xs', onPress: toggleFoldOd }));
+    const odHeader = Box({ key: 'od-header', direction: 'row', wrap: true, gap: '2', align: 'center', children: odTags });
 
     if (odSnapshot !== null) {
       const account = odSnapshot.account || odAccount;
@@ -1359,6 +1524,167 @@ export const register: Register = (on) => {
       );
     } else {
       odBody.push(Text({ key: 'od-idle', size: 'sm', tone: 'secondary', children: '尚未读取 OpenDesign 额度。' }));
+    }
+
+    const ocBody: Child[] = [];
+    const ocTags: Child[] = [
+      Text({ key: 'oc-title', size: 'base', weight: 'medium', children: 'OpenCode Go' }),
+    ];
+    if (ocSnapshot !== null) {
+      if (ocSnapshot.windows.some((win) => win.rateLimited)) {
+        ocTags.push(Tag({ key: 'oc-limited', label: '已限流', tone: 'danger' }));
+      }
+      if (ocStatus === 'loading') {
+        ocTags.push(Tag({ key: 'oc-busy', label: '刷新中', tone: 'accent' }));
+      } else if (ocStatus === 'error') {
+        ocTags.push(Tag({ key: 'oc-stale', label: '刷新失败', tone: 'warning' }));
+      }
+    } else if (ocStatus === 'loading') {
+      ocTags.push(Tag({ key: 'oc-busy', label: '读取中', tone: 'accent' }));
+    } else if (ocStatus === 'error') {
+      ocTags.push(Tag({ key: 'oc-failed', label: '读取失败', tone: 'danger' }));
+    } else if (ocStatus === 'needs-key') {
+      ocTags.push(Tag({ key: 'oc-needs-key', label: '未配置 Key', tone: 'warning' }));
+    }
+    ocTags.push(Button({ key: 'oc-fold', label: foldOc ? '展开' : '收起', icon: foldOc ? 'chevron-right' : 'chevron-down', variant: 'plain', size: 'xs', onPress: toggleFoldOc }));
+    const ocHeader = Box({ key: 'oc-header', direction: 'row', wrap: true, gap: '2', align: 'center', children: ocTags });
+
+    if (!ocHasKey || ocShowKey) {
+      ocBody.push(
+        Text({
+          key: 'oc-key-hint',
+          size: 'sm',
+          tone: 'secondary',
+          children: ocHasKey
+            ? '保存后立即重新读取 OpenCode Go 额度。'
+            : '粘贴 OpenCode Go API Key（OpenCode Console → Go subscription 里复制的 Key）。Key 只保存在本机插件存储，仅用于向 opencode.ai 查询额度。',
+        }),
+      );
+      ocBody.push(
+        Input({
+          key: 'oc-api-key',
+          label: 'OpenCode Go API Key',
+          placeholder: '粘贴 OpenCode Go API Key…',
+          value: ocKeyDraft,
+          onInput: (value) => ctx.state.set('ocKeyDraft', value),
+          onSubmit: saveOpenCodeKey,
+        }),
+      );
+      ocBody.push(
+        Box({
+          key: 'oc-key-actions',
+          direction: 'row',
+          wrap: true,
+          gap: '2',
+          align: 'center',
+          children: [
+            Button({ key: 'oc-save-key', label: '保存并读取', icon: 'check', onPress: saveOpenCodeKey }),
+            ocHasKey
+              ? Button({
+                  key: 'oc-cancel-key',
+                  label: '取消',
+                  icon: 'close',
+                  variant: 'plain',
+                  onPress: () => ctx.state.set('ocShowKey', false),
+                })
+              : undefined,
+          ],
+        }),
+      );
+    }
+    if (ocSnapshot !== null) {
+      if (ocSnapshot.useBalance) {
+        ocBody.push(
+          Text({
+            key: 'oc-usebalance',
+            size: 'xs',
+            tone: 'secondary',
+            children: '已开启 Use balance：超出 Go 额度后会继续使用工作区余额。',
+          }),
+        );
+      }
+      for (let index = 0; index < ocSnapshot.windows.length; index += 1) {
+        const win = ocSnapshot.windows[index];
+        const level = levelTone(win.percent, win.rateLimited);
+        const tag = win.rateLimited
+          ? Tag({ key: 'exhausted', label: '已限流', tone: 'danger' })
+          : level === 'warning'
+            ? Tag({ key: 'warn', label: '接近上限', tone: 'warning' })
+            : undefined;
+        ocBody.push(
+          windowBlock({
+            prefix: 'oc',
+            id: win.key || String(index),
+            label: win.label,
+            usedPercent: win.percent,
+            usedDetail: '',
+            resetsAt: win.resetsAt,
+            windowMs: win.windowMs,
+            now,
+            tag,
+          }),
+        );
+      }
+      if (ocStatus === 'error') {
+        ocBody.push(Text({ key: 'oc-error', size: 'sm', tone: 'secondary', children: ocError || '未知错误' }));
+        ocBody.push(
+          Box({
+            key: 'oc-actions',
+            direction: 'row',
+            wrap: true,
+            gap: '2',
+            align: 'center',
+            children: [
+              Button({ key: 'oc-retry', label: '重试 OpenCode', icon: 'refresh', variant: 'plain', onPress: refreshOpenCode }),
+              !ocShowKey && ocHasKey
+                ? Button({
+                    key: 'oc-change-key',
+                    label: '更换 Key',
+                    icon: 'edit',
+                    variant: 'plain',
+                    onPress: () => ctx.state.set('ocShowKey', true),
+                  })
+                : undefined,
+            ],
+          }),
+        );
+      }
+    } else if (ocStatus === 'loading') {
+      ocBody.push(Spinner({ key: 'oc-spinner', label: '正在读取 OpenCode Go 额度…' }));
+    } else if (ocStatus === 'error') {
+      ocBody.push(Text({ key: 'oc-error', size: 'sm', tone: 'secondary', children: ocError || '未知错误' }));
+      ocBody.push(
+        Box({
+          key: 'oc-actions',
+          direction: 'row',
+          wrap: true,
+          gap: '2',
+          align: 'center',
+          children: [
+            Button({ key: 'oc-retry', label: '重试 OpenCode', icon: 'refresh', onPress: refreshOpenCode }),
+            !ocShowKey && ocHasKey
+              ? Button({
+                  key: 'oc-change-key',
+                  label: '更换 Key',
+                  icon: 'edit',
+                  variant: 'plain',
+                  onPress: () => ctx.state.set('ocShowKey', true),
+                })
+              : undefined,
+          ],
+        }),
+      );
+    } else if (ocStatus === 'needs-key') {
+      ocBody.push(
+        Text({
+          key: 'oc-empty',
+          size: 'sm',
+          tone: 'secondary',
+          children: '配置 OpenCode Go API Key 后，这里会显示 5 小时、每周与月度额度。',
+        }),
+      );
+    } else {
+      ocBody.push(Text({ key: 'oc-idle', size: 'sm', tone: 'secondary', children: '尚未读取 OpenCode Go 额度。' }));
     }
 
     if (!hasKey || showKey) {
@@ -1733,8 +2059,8 @@ export const register: Register = (on) => {
       if (checked) await ctx.ui.toast('已开启：关闭面板后会自动重新打开');
     };
     const updatedText =
-      codexFetchedAt > 0 || odFetchedAt > 0 || fetchedAt > 0
-        ? `Codex ${codexFetchedAt > 0 ? clockTime(codexFetchedAt) : '—'} · OpenDesign ${odFetchedAt > 0 ? clockTime(odFetchedAt) : '—'} · Command Code ${fetchedAt > 0 ? clockTime(fetchedAt) : '—'}`
+      codexFetchedAt > 0 || odFetchedAt > 0 || ocFetchedAt > 0 || fetchedAt > 0
+        ? `Codex ${codexFetchedAt > 0 ? clockTime(codexFetchedAt) : '—'} · OpenDesign ${odFetchedAt > 0 ? clockTime(odFetchedAt) : '—'} · OpenCode ${ocFetchedAt > 0 ? clockTime(ocFetchedAt) : '—'} · Command Code ${fetchedAt > 0 ? clockTime(fetchedAt) : '—'}`
         : '尚未读取';
     const footer = Box({
       key: 'footer',
@@ -1777,7 +2103,7 @@ export const register: Register = (on) => {
                   key: 'pane-refresh',
                   label: '刷新',
                   icon: 'refresh',
-                  disabled: status === 'loading' || codexStatus === 'loading' || odStatus === 'loading',
+                  disabled: status === 'loading' || codexStatus === 'loading' || odStatus === 'loading' || ocStatus === 'loading',
                   onPress: refresh,
                 }),
               ],
@@ -1791,13 +2117,13 @@ export const register: Register = (on) => {
       direction: 'column',
       gap: '4',
       children: [
-        Text({ key: 'title', size: 'lg', weight: 'semibold', children: 'Codex · OpenDesign · Command Code 额度' }),
+        Text({ key: 'title', size: 'lg', weight: 'semibold', children: 'Codex · OpenDesign · OpenCode · Command Code 额度' }),
         Text({
           key: 'desc',
           size: 'sm',
           tone: 'secondary',
           children:
-            'Codex（ChatGPT）读取本机 MCode 的 OpenAI Codex 登录（失败时回退本机 Codex CLI）；OpenDesign 使用官方设备授权读取 Coding Plan 窗口与 API 钱包；Command Code 数据来自 api.commandcode.ai。同心双环：内环中心（绿点 + 已用 + 百分比）是已用额度，环旁蓝点标注重置已过比例；内环超过外环说明消耗快于时间。',
+            'Codex（ChatGPT）读取本机 MCode 的 OpenAI Codex 登录（失败时回退本机 Codex CLI）；OpenDesign 使用官方设备授权读取 Coding Plan 窗口与 API 钱包；OpenCode Go 使用 Go API Key 读取 5 小时 / 每周 / 月度额度；Command Code 数据来自 api.commandcode.ai。点击各分组右上角可折叠收起，状态会记住。同心双环：内环中心（绿点 + 已用 + 百分比）是已用额度，环旁蓝点标注重置已过比例；内环超过外环说明消耗快于时间。',
         }),
         Box({
           key: 'codex-group',
@@ -1806,7 +2132,24 @@ export const register: Register = (on) => {
           radius: 'md',
           padding: '4',
           gap: '3',
-          children: codexBody,
+          children: foldCodex
+            ? [
+                codexHeader,
+                Text({
+                  key: 'codex-folded-summary',
+                  size: 'sm',
+                  tone: 'secondary',
+                  children:
+                    codexSnapshot !== null
+                      ? codexSummaryLine(codexSnapshot)
+                      : codexStatus === 'loading'
+                        ? '正在读取 Codex 额度…'
+                        : codexStatus === 'error'
+                          ? codexError || 'Codex 读取失败'
+                          : '尚未读取 Codex 额度。',
+                }),
+              ]
+            : [codexHeader, ...codexBody],
         }),
         Box({
           key: 'od-group',
@@ -1815,11 +2158,110 @@ export const register: Register = (on) => {
           radius: 'md',
           padding: '4',
           gap: '3',
-          children: odBody,
+          children: foldOd
+            ? [
+                odHeader,
+                Text({
+                  key: 'od-folded-summary',
+                  size: 'sm',
+                  tone: 'secondary',
+                  children:
+                    odSnapshot !== null
+                      ? odSummaryLine(odSnapshot)
+                      : odStatus === 'loading'
+                        ? '正在读取 OpenDesign 额度…'
+                        : odStatus === 'pending'
+                          ? '等待 OpenDesign 授权…'
+                          : odStatus === 'needs-auth'
+                            ? odError || '未连接 OpenDesign 账号'
+                            : odStatus === 'error'
+                              ? odError || 'OpenDesign 读取失败'
+                              : '尚未读取 OpenDesign 额度。',
+                }),
+              ]
+            : [odHeader, ...odBody],
+        }),
+        Box({
+          key: 'oc-group',
+          direction: 'column',
+          border: true,
+          radius: 'md',
+          padding: '4',
+          gap: '3',
+          children: foldOc
+            ? [
+                ocHeader,
+                Text({
+                  key: 'oc-folded-summary',
+                  size: 'sm',
+                  tone: 'secondary',
+                  children:
+                    ocSnapshot !== null
+                      ? ocSummaryLine(ocSnapshot)
+                      : ocStatus === 'loading'
+                        ? '正在读取 OpenCode Go 额度…'
+                        : ocStatus === 'error'
+                          ? ocError || 'OpenCode Go 读取失败'
+                          : ocStatus === 'needs-key'
+                            ? '未配置 OpenCode Go API Key'
+                            : '尚未读取 OpenCode Go 额度。',
+                }),
+              ]
+            : [ocHeader, ...ocBody],
         }),
         Svg({ key: 'divider', source: DIVIDER_SVG, width: '100%', height: 2 }),
-        Text({ key: 'cc-title', size: 'base', weight: 'medium', children: 'Command Code' }),
-        ...groups,
+        Box({
+          key: 'cc-section',
+          direction: 'column',
+          gap: '3',
+          children: [
+            Box({
+              key: 'cc-section-head',
+              direction: 'row',
+              wrap: true,
+              gap: '2',
+              align: 'center',
+              justify: 'between',
+              children: [
+                Box({
+                  key: 'cc-title-row',
+                  direction: 'row',
+                  wrap: true,
+                  gap: '2',
+                  align: 'center',
+                  children: [
+                    Text({ key: 'cc-title', size: 'base', weight: 'medium', children: 'Command Code' }),
+                    snapshot !== null && snapshot.planStatus !== ''
+                      ? Tag({
+                          key: 'cc-plan-tag',
+                          label: snapshot.planName || snapshot.planStatus,
+                          ...(snapshot.planStatus === 'active' ? { tone: 'success' } : {}),
+                        })
+                      : undefined,
+                  ],
+                }),
+                Button({ key: 'cc-fold', label: foldCc ? '展开' : '收起', icon: foldCc ? 'chevron-right' : 'chevron-down', variant: 'plain', size: 'xs', onPress: toggleFoldCc }),
+              ],
+            }),
+            foldCc
+              ? Text({
+                  key: 'cc-folded-summary',
+                  size: 'sm',
+                  tone: 'secondary',
+                  children:
+                    snapshot !== null
+                      ? summaryLine(snapshot)
+                      : status === 'loading'
+                        ? '正在读取 Command Code 额度…'
+                        : status === 'error'
+                          ? error || 'Command Code 读取失败'
+                          : status === 'needs-key'
+                            ? '未配置 Command Code API Key'
+                            : '尚未读取 Command Code 额度。',
+                })
+              : Box({ key: 'cc-body', direction: 'column', gap: '3', children: groups }),
+          ],
+        }),
         footer,
         await next(),
       ],
@@ -1831,19 +2273,23 @@ export const register: Register = (on) => {
     const snapshot = parseSnapshot(ctx.state.get('data'));
     const codexSnapshot = parseCodexSnapshot(ctx.state.get('codexData'));
     const odSnapshot = parseOpenDesignSnapshot(ctx.state.get('odData'));
+    const ocSnapshot = parseOpenCodeSnapshot(ctx.state.get('ocData'));
     const parts: string[] = [];
     if (codexSnapshot !== null) parts.push(codexSummaryLine(codexSnapshot));
     if (odSnapshot !== null) parts.push(odSummaryLine(odSnapshot));
+    if (ocSnapshot !== null) parts.push(ocSummaryLine(ocSnapshot));
     if (snapshot !== null) parts.push(summaryLine(snapshot));
     if (parts.length > 0) return { text: parts.join(' ｜ ') };
     const status = ctx.state.get('status');
     const codexStatus = ctx.state.get('codexStatus');
     const odStatus = ctx.state.get('odStatus');
-    if (status === 'error' || codexStatus === 'error' || odStatus === 'error') {
+    const ocStatus = ctx.state.get('ocStatus');
+    if (status === 'error' || codexStatus === 'error' || odStatus === 'error' || ocStatus === 'error') {
       const messages: string[] = [];
       if (status === 'error') messages.push(`Command Code：${ctx.state.get('error') || '未知错误'}`);
       if (codexStatus === 'error') messages.push(`Codex：${ctx.state.get('codexError') || '未知错误'}`);
       if (odStatus === 'error') messages.push(`OpenDesign：${ctx.state.get('odError') || '未知错误'}`);
+      if (ocStatus === 'error') messages.push(`OpenCode Go：${ctx.state.get('ocError') || '未知错误'}`);
       return { text: `额度读取失败：${messages.join('；')}`.slice(0, 300) };
     }
   });

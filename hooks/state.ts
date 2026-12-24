@@ -35,6 +35,19 @@ export const state = defineState({
   odUserCode: { default: '' },
   odAuthUrl: { default: '' },
   odAuthExpiresAt: { default: 0 },
+  // OpenCode Go: idle | loading | ready | error | needs-key
+  ocStatus: { default: 'idle' },
+  ocData: { default: '' },
+  ocFetchedAt: { default: 0 },
+  ocError: { default: '' },
+  ocHasKey: { default: false },
+  ocKeyDraft: { default: '' },
+  ocShowKey: { default: false },
+  // Collapsed provider sections (persisted in ctx.store so the state survives reloads).
+  foldCodex: { default: false },
+  foldOd: { default: false },
+  foldOc: { default: false },
+  foldCc: { default: false },
 });
 
 // Gives `ctx.state` literal keys and value types in the editor.

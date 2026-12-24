@@ -283,7 +283,7 @@ function readViaAppServer() {
       jsonrpc: '2.0',
       id: 1,
       method: 'initialize',
-      params: { clientInfo: { name: 'commandcode-usage', version: '0.3.0' }, capabilities: { experimentalApi: false } },
+      params: { clientInfo: { name: 'commandcode-usage', version: '0.4.0' }, capabilities: { experimentalApi: false } },
     });
   });
 }
@@ -368,7 +368,7 @@ function answer(method, params) {
     return {
       protocolVersion: params?.protocolVersion ?? '2025-06-18',
       capabilities: { tools: {} },
-      serverInfo: { name: 'commandcode-usage', version: '0.3.0' },
+      serverInfo: { name: 'commandcode-usage', version: '0.4.0' },
     };
   }
   if (method === 'ping') return {};

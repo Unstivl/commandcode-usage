@@ -13,6 +13,7 @@ import {
   parseOpenDesignSnapshot,
   planDisplayName,
 } from './opendesign';
+import { analyzeOpenCode, ocSummaryLine, parseOpenCodeSnapshot } from './opencode';
 
 const NOW = Date.parse('2026-12-21T12:30:00.000Z');
 const CODEX_FETCHED_AT = 1700000000000;
@@ -148,17 +149,34 @@ const odPendingBody = {
   runtimeKey: null,
   user: null,
 };
+const ocUsageBody = {
+  useBalance: true,
+  usage: {
+    rolling: { status: 'ok', percent: 35, resetsAt: '2026-12-21T15:15:00.000Z' },
+    weekly: { status: 'ok', percent: 50, resetsAt: '2026-12-28T00:00:00.000Z' },
+    monthly: { status: 'ok', percent: 20, resetsAt: '2027-01-01T00:00:00.000Z' },
+  },
+};
 
 function ok(status: number, body: unknown) {
   return { status, ok: status >= 200 && status < 300, text: JSON.stringify(body) };
 }
 
-function httpFor(options: { status?: number; codex?: 'ok' | 'error' | 'down'; od?: 'approve' | 'pending' | 'expired' } = {}) {
+function httpFor(
+  options: {
+    status?: number;
+    codex?: 'ok' | 'error' | 'down';
+    od?: 'approve' | 'pending' | 'expired';
+    oc?: 'ok' | 'unauthorized' | 'nosub' | 'cloudflare';
+  } = {},
+) {
   const urls: string[] = [];
   const auth: string[] = [];
   const codexUrls: string[] = [];
   const odUrls: string[] = [];
   const odAuth: string[] = [];
+  const ocUrls: string[] = [];
+  const ocAuth: string[] = [];
   const handler = async (request: {
     url: string;
     method?: string;
@@ -192,6 +210,30 @@ function httpFor(options: { status?: number; codex?: 'ok' | 'error' | 'down'; od
       }
       return { status: 404, text: '{}' };
     }
+    if (request.url.startsWith('https://opencode.ai/')) {
+      ocUrls.push(request.url);
+      const ocHeader = request.headers.authorization ?? request.headers.Authorization ?? '';
+      ocAuth.push(ocHeader);
+      const mode = options.oc ?? 'ok';
+      if (mode === 'unauthorized') {
+        return {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+          text: JSON.stringify({ type: 'error', error: { type: 'AuthError', message: 'Unauthorized' } }),
+        };
+      }
+      if (mode === 'nosub') {
+        return {
+          status: 403,
+          headers: { 'content-type': 'application/json' },
+          text: JSON.stringify({ type: 'error', error: { type: 'EntitlementError', message: 'OpenCode Go subscription required.' } }),
+        };
+      }
+      if (mode === 'cloudflare') {
+        return { status: 403, headers: { 'content-type': 'application/json', 'cf-mitigated': 'challenge' }, text: 'blocked' };
+      }
+      return { status: 200, headers: { 'content-type': 'application/json' }, text: JSON.stringify(ocUsageBody) };
+    }
     if (request.url.startsWith('http://127.0.0.1:')) {
       codexUrls.push(request.url);
       const mode = options.codex ?? 'ok';
@@ -220,7 +262,7 @@ function httpFor(options: { status?: number; codex?: 'ok' | 'error' | 'down'; od
     if (request.url.includes('/alpha/whoami')) return { text: JSON.stringify(whoamiBody) };
     return { status: 404, text: '{}' };
   };
-  return { handler, urls, auth, codexUrls, odUrls, odAuth };
+  return { handler, urls, auth, codexUrls, odUrls, odAuth, ocUrls, ocAuth };
 }
 
 test('analyze normalises the four Command Code responses', () => {
@@ -313,7 +355,7 @@ test('pane guides key setup and shows Codex above Command Code after saving a ke
   expect(codexUrls.some((url) => url.endsWith(':17893/codex-usage'))).toBe(true);
   expect(find(site, { text: /Codex（ChatGPT）/ })).toBeDefined();
 
-  await press(site, { type: 'Input' }, 'cc_test_key');
+  await press(site, { type: 'Input', key: 'api-key' }, 'cc_test_key');
 
   expect(site.state().status).toBe('ready');
   expect(site.state().hasKey).toBe(true);
@@ -321,7 +363,7 @@ test('pane guides key setup and shows Codex above Command Code after saving a ke
   expect(urls.some((url) => url.endsWith('/alpha/billing/credits'))).toBe(true);
   expect(urls.some((url) => url.includes('/alpha/usage/summary?since=1969-12-08T00%3A00%3A00.000Z'))).toBe(true);
   expect(auth.every((value) => value === 'Bearer cc_test_key')).toBe(true);
-  expect(find(site, { text: /Codex · OpenDesign · Command Code 额度/ })).toBeDefined();
+  expect(find(site, { text: /Codex · OpenDesign · OpenCode · Command Code 额度/ })).toBeDefined();
   expect(find(site, { label: 'Plus' })).toBeDefined();
   expect(find(site, { label: 'MCode OAuth' })).toBeDefined();
   expect(find(site, { text: /账号 codex@example.com/ })).toBeDefined();
@@ -384,7 +426,7 @@ test('pane guides key setup and shows Codex above Command Code after saving a ke
 test('pane surfaces a rejected Command Code key while keeping the Codex section', async () => {
   const { handler } = httpFor({ status: 401 });
   const site = await mount({ register, site: 'pane', id: 'commandcode-usage', http: handler });
-  await press(site, { type: 'Input' }, 'bad_key');
+  await press(site, { type: 'Input', key: 'api-key' }, 'bad_key');
 
   expect(site.state().status).toBe('error');
   expect(site.state().codexStatus).toBe('ready');
@@ -406,7 +448,7 @@ test('pane surfaces a rejected Command Code key while keeping the Codex section'
 test('codex failure shows a retry hint without hiding Command Code data', async () => {
   const { handler } = httpFor({ codex: 'error' });
   const site = await mount({ register, site: 'pane', id: 'commandcode-usage', http: handler });
-  await press(site, { type: 'Input' }, 'cc_test_key');
+  await press(site, { type: 'Input', key: 'api-key' }, 'cc_test_key');
 
   expect(site.state().status).toBe('ready');
   expect(site.state().codexStatus).toBe('error');
@@ -434,7 +476,7 @@ test('retry Codex only refreshes Codex and never touches Command Code', async ()
     return handler(request);
   };
   const site = await mount({ register, site: 'pane', id: 'commandcode-usage', http: flaky });
-  await press(site, { type: 'Input' }, 'cc_test_key');
+  await press(site, { type: 'Input', key: 'api-key' }, 'cc_test_key');
   expect(site.state().status).toBe('ready');
   expect(site.state().codexStatus).toBe('error');
   expect(urls.length).toBe(4);
@@ -523,7 +565,7 @@ test('pane opens a background tab on session start and carries a compact badge s
 test('compact badge shows the busiest window across both services and /ccusage reports both summaries', async () => {
   const { handler } = httpFor();
   const pane = await mount({ register, site: 'pane', id: 'commandcode-usage', http: handler });
-  await press(pane, { type: 'Input' }, 'cc_test_key');
+  await press(pane, { type: 'Input', key: 'api-key' }, 'cc_test_key');
   const cached = String(pane.state().data);
   const cachedCodex = String(pane.state().codexData);
   expect(cached.length > 0).toBe(true);
@@ -685,4 +727,144 @@ test('OpenDesign device authorization stays pending quietly and reports expired 
   await press(second, { label: '我已完成授权' });
   expect(second.state().odStatus).toBe('needs-auth');
   expect(String(second.state().odError)).toContain('过期');
+});
+
+
+test('analyzeOpenCode normalises usage windows, rate limits and auth errors', () => {
+  const good = analyzeOpenCode({ status: 200, ok: true, text: JSON.stringify(ocUsageBody) }, NOW);
+  expect(good.ok).toBe(true);
+  if (good.ok) {
+    expect(good.snapshot.useBalance).toBe(true);
+    expect(good.snapshot.windows.length).toBe(3);
+    expect(good.snapshot.windows[0].label).toBe('5 小时窗口');
+    expect(good.snapshot.windows[0].percent).toBe(35);
+    expect(good.snapshot.windows[0].resetsAt).toBe(Date.parse('2026-12-21T15:15:00.000Z'));
+    expect(good.snapshot.windows[1].label).toBe('每周窗口');
+    expect(good.snapshot.windows[2].label).toBe('月度额度');
+    expect(ocSummaryLine(good.snapshot)).toBe('OpenCode Go：5h 剩余 65% · 周 剩余 50% · 月 剩余 80%');
+    expect(parseOpenCodeSnapshot(JSON.stringify(good.snapshot))).not.toBe(null);
+  }
+
+  const limited = analyzeOpenCode(
+    {
+      status: 200,
+      ok: true,
+      text: JSON.stringify({
+        usage: {
+          rolling: { status: 'rate-limited', percent: 100, resetsAt: '2026-12-21T15:15:00.000Z' },
+          weekly: { status: 'ok', percent: 10, resetsAt: '2026-12-28T00:00:00.000Z' },
+          monthly: { status: 'ok', percent: 5, resetsAt: '2027-01-01T00:00:00.000Z' },
+        },
+      }),
+    },
+    NOW,
+  );
+  expect(limited.ok).toBe(true);
+  if (limited.ok) {
+    expect(limited.snapshot.windows[0].rateLimited).toBe(true);
+    expect(limited.snapshot.windows[0].percent).toBe(100);
+  }
+
+  const unstarted = analyzeOpenCode(
+    {
+      status: 200,
+      ok: true,
+      text: JSON.stringify({
+        usage: {
+          rolling: { status: 'ok', percent: 0, resetsAt: '2026-12-21T17:30:00.000Z' },
+          weekly: { status: 'ok', percent: 10, resetsAt: '2026-12-28T00:00:00.000Z' },
+          monthly: { status: 'ok', percent: 5, resetsAt: '2027-01-01T00:00:00.000Z' },
+        },
+      }),
+    },
+    NOW,
+  );
+  expect(unstarted.ok).toBe(true);
+  if (unstarted.ok) expect(unstarted.snapshot.windows[0].resetsAt).toBe(null);
+
+  const unauthorized = analyzeOpenCode({ status: 401, ok: false, text: '{}' }, NOW);
+  expect(unauthorized.ok).toBe(false);
+  if (!unauthorized.ok) {
+    expect(unauthorized.auth).toBe(true);
+    expect(unauthorized.error).toContain('API Key');
+  }
+  const nosub = analyzeOpenCode({ status: 403, ok: false, text: '{}', headers: {} }, NOW);
+  expect(nosub.ok).toBe(false);
+  if (!nosub.ok) {
+    expect(nosub.noSubscription).toBe(true);
+    expect(nosub.error).toContain('OpenCode Go 订阅');
+  }
+  const blocked = analyzeOpenCode({ status: 403, ok: false, text: '', headers: { 'cf-mitigated': 'challenge' } }, NOW);
+  expect(blocked.ok).toBe(false);
+  if (!blocked.ok) {
+    expect(blocked.noSubscription).toBe(false);
+    expect(blocked.error).toContain('Cloudflare');
+  }
+});
+
+test('pane connects OpenCode Go with an API key and remembers folded sections', async () => {
+  const { handler, ocUrls, ocAuth } = httpFor();
+  const site = await mount({ register, site: 'pane', id: 'commandcode-usage', http: handler });
+  expect(site.state().ocStatus).toBe('needs-key');
+  expect(find(site, { text: /OpenCode Go/ })).toBeDefined();
+  expect(find(site, { key: 'oc-api-key' })).toBeDefined();
+
+  await press(site, { type: 'Input', key: 'oc-api-key' }, 'oc_test_key');
+  expect(site.state().ocStatus).toBe('ready');
+  expect(site.state().ocHasKey).toBe(true);
+  expect(ocUrls.some((url) => url.endsWith('/zen/go/v1/usage'))).toBe(true);
+  expect(ocAuth.some((value) => value === 'Bearer oc_test_key')).toBe(true);
+  expect(find(site, { text: /剩余 65%/ })).toBeDefined();
+  expect(find(site, { text: /剩余 50%/ })).toBeDefined();
+  expect(find(site, { text: /剩余 80%/ })).toBeDefined();
+  expect(find(site, { text: /Use balance/ })).toBeDefined();
+  expect(find(site, { key: 'oc-ring-rolling' })).toBeDefined();
+
+  const treeJson = JSON.stringify(site.tree());
+  const order = ['codex-group', 'od-group', 'oc-group', 'divider', 'cc-section'];
+  const positions = order.map((key) => treeJson.indexOf('"' + key + '"'));
+  expect(positions.every((value) => value >= 0)).toBe(true);
+  for (let index = 1; index < positions.length; index += 1) {
+    expect(positions[index] > positions[index - 1]).toBe(true);
+  }
+
+  const answer = await runCommand(site, 'ccusage');
+  expect(String(answer.text ?? '')).toContain('OpenCode Go：5h 剩余 65% · 周 剩余 50% · 月 剩余 80%');
+
+  await press(site, { key: 'oc-fold' });
+  expect(site.state().foldOc).toBe(true);
+  expect(find(site, { key: 'oc-ring-rolling' })).not.toBeDefined();
+  expect(find(site, { text: /OpenCode Go：5h 剩余 65% · 周 剩余 50% · 月 剩余 80%/ })).toBeDefined();
+  await press(site, { key: 'oc-fold' });
+  expect(site.state().foldOc).toBe(false);
+  expect(find(site, { key: 'oc-ring-rolling' })).toBeDefined();
+
+  await press(site, { key: 'codex-fold' });
+  expect(site.state().foldCodex).toBe(true);
+  expect(find(site, { key: 'codex-ring-five-hour' })).not.toBeDefined();
+  expect(find(site, { text: /Codex · Plus：5h 剩余 87% · 周 剩余 71%/ })).toBeDefined();
+
+  await press(site, { key: 'od-fold' });
+  expect(site.state().foldOd).toBe(true);
+  await press(site, { key: 'cc-fold' });
+  expect(site.state().foldCc).toBe(true);
+  expect(find(site, { text: /未配置 Command Code API Key/ })).toBeDefined();
+});
+
+test('OpenCode Go reports invalid keys and accounts without a subscription', async () => {
+  const denied = httpFor({ oc: 'unauthorized' });
+  const site = await mount({ register, site: 'pane', id: 'commandcode-usage', http: denied.handler });
+  await press(site, { type: 'Input', key: 'oc-api-key' }, 'bad_oc_key');
+  expect(site.state().ocStatus).toBe('error');
+  expect(String(site.state().ocError)).toContain('API Key 无效');
+  expect(site.state().ocShowKey).toBe(true);
+  expect(find(site, { text: /API Key 无效或已过期/ })).toBeDefined();
+  expect(find(site, { label: '重试 OpenCode' })).toBeDefined();
+
+  const nosub = httpFor({ oc: 'nosub' });
+  const second = await mount({ register, site: 'pane', id: 'commandcode-usage', http: nosub.handler });
+  await press(second, { type: 'Input', key: 'oc-api-key' }, 'no_go_key');
+  expect(second.state().ocStatus).toBe('error');
+  expect(String(second.state().ocError)).toContain('没有 OpenCode Go 订阅');
+  expect(find(second, { label: '重试 OpenCode' })).toBeDefined();
 });
