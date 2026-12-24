@@ -1,4 +1,4 @@
-// Bundled local helper for the commandcode-usage extension.
+// Bundled local helper for the mcode-quota extension.
 // Reads ChatGPT/Codex plan limits through MCode's OpenAI Codex OAuth login
 // (codex-auth.json -> chatgpt.com/backend-api/wham/usage), falling back to the
 // local Codex CLI app-server (account/rateLimits/read). Exposes one MCP tool and
@@ -283,7 +283,7 @@ function readViaAppServer() {
       jsonrpc: '2.0',
       id: 1,
       method: 'initialize',
-      params: { clientInfo: { name: 'commandcode-usage', version: '0.4.0' }, capabilities: { experimentalApi: false } },
+      params: { clientInfo: { name: 'mcode-quota', version: '0.4.0' }, capabilities: { experimentalApi: false } },
     });
   });
 }
@@ -347,7 +347,7 @@ function startBridge() {
   let index = 0;
   const tryListen = () => {
     if (index >= PORTS.length) {
-      console.error('[commandcode-usage] no free loopback port for the Codex bridge');
+      console.error('[mcode-quota] no free loopback port for the Codex bridge');
       return;
     }
     const port = PORTS[index++];
@@ -356,7 +356,7 @@ function startBridge() {
         tryListen();
         return;
       }
-      console.error('[commandcode-usage] bridge error:', error?.message || error);
+      console.error('[mcode-quota] bridge error:', error?.message || error);
     });
     server.listen(port, '127.0.0.1');
   };
@@ -368,7 +368,7 @@ function answer(method, params) {
     return {
       protocolVersion: params?.protocolVersion ?? '2025-06-18',
       capabilities: { tools: {} },
-      serverInfo: { name: 'commandcode-usage', version: '0.4.0' },
+      serverInfo: { name: 'mcode-quota', version: '0.4.0' },
     };
   }
   if (method === 'ping') return {};

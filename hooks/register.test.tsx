@@ -348,7 +348,7 @@ test('parseCodexSnapshot normalises a payload and rejects malformed data', () =>
 
 test('pane guides key setup and shows Codex above Command Code after saving a key', async () => {
   const { handler, urls, auth, codexUrls } = httpFor();
-  const site = await mount({ register, site: 'pane', id: 'commandcode-usage', http: handler });
+  const site = await mount({ register, site: 'pane', id: 'mcode-quota', http: handler });
   expect(find(site, { text: '配置 API Key' })).toBeDefined();
   expect(site.state().status).toBe('needs-key');
   expect(site.state().codexStatus).toBe('ready');
@@ -425,7 +425,7 @@ test('pane guides key setup and shows Codex above Command Code after saving a ke
 
 test('pane surfaces a rejected Command Code key while keeping the Codex section', async () => {
   const { handler } = httpFor({ status: 401 });
-  const site = await mount({ register, site: 'pane', id: 'commandcode-usage', http: handler });
+  const site = await mount({ register, site: 'pane', id: 'mcode-quota', http: handler });
   await press(site, { type: 'Input', key: 'api-key' }, 'bad_key');
 
   expect(site.state().status).toBe('error');
@@ -447,7 +447,7 @@ test('pane surfaces a rejected Command Code key while keeping the Codex section'
 
 test('codex failure shows a retry hint without hiding Command Code data', async () => {
   const { handler } = httpFor({ codex: 'error' });
-  const site = await mount({ register, site: 'pane', id: 'commandcode-usage', http: handler });
+  const site = await mount({ register, site: 'pane', id: 'mcode-quota', http: handler });
   await press(site, { type: 'Input', key: 'api-key' }, 'cc_test_key');
 
   expect(site.state().status).toBe('ready');
@@ -475,7 +475,7 @@ test('retry Codex only refreshes Codex and never touches Command Code', async ()
     }
     return handler(request);
   };
-  const site = await mount({ register, site: 'pane', id: 'commandcode-usage', http: flaky });
+  const site = await mount({ register, site: 'pane', id: 'mcode-quota', http: flaky });
   await press(site, { type: 'Input', key: 'api-key' }, 'cc_test_key');
   expect(site.state().status).toBe('ready');
   expect(site.state().codexStatus).toBe('error');
@@ -542,18 +542,18 @@ test('band row is hidden by default and shows a compact setup badge only when en
   const last = opens[opens.length - 1];
   expect(last).toBeDefined();
   if (last && last.type === 'ui.open') {
-    expect(last.id).toBe('commandcode-usage');
+    expect(last.id).toBe('mcode-quota');
     expect(last.focus).toBe(true);
   }
 });
 
 test('pane opens a background tab on session start and carries a compact badge switch', async () => {
   const { handler } = httpFor();
-  const site = await mount({ register, site: 'pane', id: 'commandcode-usage', http: handler });
+  const site = await mount({ register, site: 'pane', id: 'mcode-quota', http: handler });
   const opened = site.effects.find((effect) => effect.type === 'ui.open');
   expect(opened).toBeDefined();
   if (opened && opened.type === 'ui.open') {
-    expect(opened.id).toBe('commandcode-usage');
+    expect(opened.id).toBe('mcode-quota');
     expect(opened.focus ?? false).toBe(false);
   }
   expect(find(site, { type: 'Switch' })).toBeDefined();
@@ -564,7 +564,7 @@ test('pane opens a background tab on session start and carries a compact badge s
 
 test('compact badge shows the busiest window across both services and /ccusage reports both summaries', async () => {
   const { handler } = httpFor();
-  const pane = await mount({ register, site: 'pane', id: 'commandcode-usage', http: handler });
+  const pane = await mount({ register, site: 'pane', id: 'mcode-quota', http: handler });
   await press(pane, { type: 'Input', key: 'api-key' }, 'cc_test_key');
   const cached = String(pane.state().data);
   const cachedCodex = String(pane.state().codexData);
@@ -664,7 +664,7 @@ test('analyzeOpenDesign normalises preflight windows, wallet balance and device 
 
 test('pane connects OpenDesign with device authorization and shows its card between Codex and Command Code', async () => {
   const { handler, odUrls, odAuth } = httpFor({ od: 'approve' });
-  const site = await mount({ register, site: 'pane', id: 'commandcode-usage', http: handler });
+  const site = await mount({ register, site: 'pane', id: 'mcode-quota', http: handler });
   expect(site.state().odStatus).toBe('needs-auth');
   expect(find(site, { label: '连接 OpenDesign' })).toBeDefined();
 
@@ -713,7 +713,7 @@ test('pane connects OpenDesign with device authorization and shows its card betw
 
 test('OpenDesign device authorization stays pending quietly and reports expired codes', async () => {
   const pending = httpFor({ od: 'pending' });
-  const site = await mount({ register, site: 'pane', id: 'commandcode-usage', http: pending.handler });
+  const site = await mount({ register, site: 'pane', id: 'mcode-quota', http: pending.handler });
   await press(site, { label: '连接 OpenDesign' });
   await press(site, { label: '我已完成授权' });
   expect(site.state().odStatus).toBe('pending');
@@ -722,7 +722,7 @@ test('OpenDesign device authorization stays pending quietly and reports expired 
   expect(site.state().odStatus).toBe('needs-auth');
 
   const expired = httpFor({ od: 'expired' });
-  const second = await mount({ register, site: 'pane', id: 'commandcode-usage', http: expired.handler });
+  const second = await mount({ register, site: 'pane', id: 'mcode-quota', http: expired.handler });
   await press(second, { label: '连接 OpenDesign' });
   await press(second, { label: '我已完成授权' });
   expect(second.state().odStatus).toBe('needs-auth');
@@ -804,7 +804,7 @@ test('analyzeOpenCode normalises usage windows, rate limits and auth errors', ()
 
 test('pane connects OpenCode Go with an API key and remembers folded sections', async () => {
   const { handler, ocUrls, ocAuth } = httpFor();
-  const site = await mount({ register, site: 'pane', id: 'commandcode-usage', http: handler });
+  const site = await mount({ register, site: 'pane', id: 'mcode-quota', http: handler });
   expect(site.state().ocStatus).toBe('needs-key');
   expect(find(site, { text: /OpenCode Go/ })).toBeDefined();
   expect(find(site, { key: 'oc-api-key' })).toBeDefined();
@@ -853,7 +853,7 @@ test('pane connects OpenCode Go with an API key and remembers folded sections', 
 
 test('OpenCode Go reports invalid keys and accounts without a subscription', async () => {
   const denied = httpFor({ oc: 'unauthorized' });
-  const site = await mount({ register, site: 'pane', id: 'commandcode-usage', http: denied.handler });
+  const site = await mount({ register, site: 'pane', id: 'mcode-quota', http: denied.handler });
   await press(site, { type: 'Input', key: 'oc-api-key' }, 'bad_oc_key');
   expect(site.state().ocStatus).toBe('error');
   expect(String(site.state().ocError)).toContain('API Key 无效');
@@ -862,7 +862,7 @@ test('OpenCode Go reports invalid keys and accounts without a subscription', asy
   expect(find(site, { label: '重试 OpenCode' })).toBeDefined();
 
   const nosub = httpFor({ oc: 'nosub' });
-  const second = await mount({ register, site: 'pane', id: 'commandcode-usage', http: nosub.handler });
+  const second = await mount({ register, site: 'pane', id: 'mcode-quota', http: nosub.handler });
   await press(second, { type: 'Input', key: 'oc-api-key' }, 'no_go_key');
   expect(second.state().ocStatus).toBe('error');
   expect(String(second.state().ocError)).toContain('没有 OpenCode Go 订阅');

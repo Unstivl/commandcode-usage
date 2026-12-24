@@ -46,7 +46,7 @@ import {
 
 export { state } from './state';
 
-const PANE_ID = 'commandcode-usage';
+const PANE_ID = 'mcode-quota';
 const PANE_TITLE = '订阅额度';
 const REFRESH_MS = 5 * 60 * 1000;
 const CODEX_APP = 'commandcode-usage-codex';
@@ -646,7 +646,7 @@ export const register: Register = (on) => {
     });
   });
 
-  on('ui.close', { id: 'commandcode-usage' }, async (ctx) => {
+  on('ui.close', { id: 'mcode-quota' }, async (ctx) => {
     // The user closed the quota tab. Reopen it unless they turned the keep-open switch off.
     if (!ctx.state.get('keepOpen')) return;
     await ctx.ui.open({ id: PANE_ID, title: PANE_TITLE });
@@ -722,7 +722,7 @@ export const register: Register = (on) => {
     });
   });
 
-  on('ui.render', { site: 'pane', id: 'commandcode-usage' }, async (ctx, e, next) => {
+  on('ui.render', { site: 'pane', id: 'mcode-quota' }, async (ctx, e, next) => {
     const refreshOpenDesign = async (): Promise<void> => {
       if (ctx.state.get('odStatus') === 'loading') return;
       const stored = await ctx.store.get('opendesignControlKey');

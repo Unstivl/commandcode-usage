@@ -22,16 +22,16 @@
 
 ## 安装
 
-> 仓库已由 `commandcode-usage` 重命名为 `mcode-quota`，旧链接会被 GitHub 自动重定向。插件内部标识仍保留 `commandcode-usage`，这样从旧版本升级时不会丢失已保存的 API Key 和 OpenDesign 登录。
+> 仓库旧名为 `commandcode-usage`，现已重命名为 `mcode-quota`，旧链接会被 GitHub 自动重定向。插件的内部标识（`.minimax-plugin/plugin.json` 的 `name`）现已统一为 `mcode-quota`。由于 MCode 按插件标识隔离本地存储，从旧版 `commandcode-usage` 升级时需要重新填写 Command Code / OpenCode Go API Key，并重新连接 OpenDesign。
 
-1. 将本仓库内容放到 MCode 数据目录下的插件目录，目录名用 `commandcode-usage`：
-   - Windows：`%USERPROFILE%\.minimax\plugins\commandcode-usage\`
-   - macOS / Linux：`~/.minimax/plugins/commandcode-usage/`
+1. 将本仓库内容放到 MCode 数据目录下的插件目录，目录名用 `mcode-quota`：
+   - Windows：`%USERPROFILE%\.minimax\plugins\mcode-quota\`
+   - macOS / Linux：`~/.minimax/plugins/mcode-quota/`
 
    `.minimax-plugin/plugin.json` 需要位于该目录根部，例如：
 
    ```text
-   commandcode-usage/
+   mcode-quota/
      .minimax-plugin/plugin.json
      codex-usage-server.mjs
      codex-usage.mcp.json
@@ -86,6 +86,8 @@ hooks/hooks.json              模块入口声明
 tsconfig.json                 TypeScript 配置（仅用于编辑器类型检查）
 icon.png                      插件图标
 docs/preview.png              README 预览图（示例数据）
+LICENSE                       MIT 许可证
+THIRD_PARTY_NOTICES.md        参考项目的版权与 MIT 许可证声明
 ```
 
 ## 开发与测试
@@ -93,6 +95,19 @@ docs/preview.png              README 预览图（示例数据）
 在 MCode 中将该目录作为开发扩展加载后运行 `extension test`：18 项测试覆盖接口解析、面板渲染、双环 SVG、徽标、`/ccusage`、OpenDesign 设备授权、OpenCode Go 窗口 / 限流 / 错误提示、各供应商分组折叠与「重试 Codex」的独立刷新。
 
 面板里的「重试 Codex」只刷新 Codex，「重试 OpenDesign」只刷新 OpenDesign，「重试 OpenCode」只刷新 OpenCode Go，Command Code 的「重试」只刷新 Command Code；底部的「刷新」才会同时刷新四者。Codex 桥接助手会在 MCode 首次连接插件后自动在后台常驻；若首次打开提示未启动，在会话里发送任意一条消息后再点「重试 Codex」即可。
+
+## 致谢与参考
+
+本项目在调研与实现过程中参考了以下 MIT 开源项目，版权归各自作者所有，许可证全文见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)：
+
+- [wjw1-Evan/dsh-provider-usage](https://github.com/wjw1-Evan/dsh-provider-usage)：DSH 的多供应商额度面板；本项目的整体设计思想（多供应商纵向分组、可折叠并记忆折叠状态、额度窗口与摘要呈现等）以及 OpenCode Go / Command Code 接口读取方式高度参考了该项目——即使具体代码为独立实现，设计上的借鉴也在此明确致谢。
+- [TianzeLuo/dsh-commandcode-quota](https://github.com/TianzeLuo/dsh-commandcode-quota)：Command Code 套餐额度接口文档参考。
+
+以上项目与本项目无隶属或背书关系。
+
+## 许可证
+
+本项目以 MIT 许可证开源，Copyright (c) 2026 Unstivl，详见 [LICENSE](LICENSE)。
 
 ## 免责声明
 
